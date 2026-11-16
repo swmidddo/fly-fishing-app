@@ -120,7 +120,7 @@ window.toggleMapToolsDrawer = function(forceState) {
 };
 
 // Single Source of Truth for App Build Version & Default Key Config (Runtime Decoded to Bypass GitHub Secret Scanner)
-window.APP_VERSION = 'v101720';
+window.APP_VERSION = 'v101725';
 window.DEFAULT_GOOGLE_MAPS_KEY = typeof atob === 'function' ? atob('QUl6YVN5QjVBSjR6ajlJaHQ2Z19aTU1UVGNER1h5QUFHeUxmZHBJ') : '';
 window.DEFAULT_GEMINI_KEY = typeof atob === 'function' ? atob('QVEuQWI4Uk42SVZCODZWSk53bmV5bVJLeGZ3Y0twOEFiaERmemUtczYzZWdtWTlzVk83OFE=') : '';
 
@@ -7494,11 +7494,11 @@ window.initMainApp = async function() {
         const points = AppState.tideData.graphPoints; // 25 points (0..24h)
         if (!points || points.length === 0) return;
 
-        // Compute dynamic LAT Chart Datum scale [0.0m .. maxScale]
+        // Compute dynamic LAT Chart Datum scale [0.0m .. maxScale] tailored to micro-tidal lagoons through macro-tidal ports
         const heights = points.map(p => Number(p.height) || 0);
-        const maxPointH = Math.max(...heights, 1.6);
+        const maxPointH = Math.max(...heights, 0.8);
         const minScale = 0.0;
-        const maxScale = Math.max(2.0, Math.ceil((maxPointH + 0.25) * 2) / 2);
+        const maxScale = Math.max(1.2, Math.ceil((maxPointH + 0.2) * 2) / 2);
 
         const padLeft = 36;
         const padRight = 14;

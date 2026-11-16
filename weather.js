@@ -734,6 +734,43 @@ const WEATHER = {
 
             const wData = await weatherRes.json();
 
+            // If nearest weather station is an inland/suburb PWS without forecasts.tides, query nearest coastal/estuary tide location
+            const hasWillyTides = wData && wData.forecasts && wData.forecasts.tides && Array.isArray(wData.forecasts.tides.days) && wData.forecasts.tides.days.length > 0;
+            if (!hasWillyTides) {
+                const nearestCoast = this.findNearestTideStation(lat, lon);
+                if (nearestCoast && nearestCoast.distanceKm <= 35) {
+                    try {
+                        const tideSearchUrl = `https://api.willyweather.com.au/v2/${apiKey}/search.json?lat=${lat}&lng=${lon}&range=35&types=tide&units=distance:km`;
+                        const tideSearchRes = await this.willyFetch(tideSearchUrl);
+                        if (tideSearchRes && tideSearchRes.ok) {
+                            const tideSearchData = await tideSearchRes.json();
+                            const tideList = Array.isArray(tideSearchData)
+                                ? tideSearchData
+                                : (tideSearchData && tideSearchData.location ? [tideSearchData.location] : []);
+                            const validTideCandidates = tideList
+                                .filter(t => t && t.id && t.lat != null && t.lng != null)
+                                .map(t => ({ ...t, dist: getDistKm(t.lat, t.lng) }))
+                                .sort((a, b) => a.dist - b.dist);
+                            if (validTideCandidates.length > 0) {
+                                const bestTideLoc = validTideCandidates[0];
+                                const tideForecastUrl = `https://api.willyweather.com.au/v2/${apiKey}/locations/${bestTideLoc.id}/weather.json?forecasts=tides&days=5`;
+                                const tideForecastRes = await this.willyFetch(tideForecastUrl);
+                                if (tideForecastRes && tideForecastRes.ok) {
+                                    const tideJson = await tideForecastRes.json();
+                                    if (tideJson && tideJson.forecasts && tideJson.forecasts.tides) {
+                                        if (!wData.forecasts) wData.forecasts = {};
+                                        wData.forecasts.tides = tideJson.forecasts.tides;
+                                        wData._tideStationName = (tideJson.location && tideJson.location.name) ? tideJson.location.name : bestTideLoc.name;
+                                    }
+                                }
+                            }
+                        }
+                    } catch (tideLookupErr) {
+                        console.warn("[WillyWeather Tide Station Discovery] Notice:", tideLookupErr);
+                    }
+                }
+            }
+
             // Parse official BOM weather warnings for this station's region
             let bomWarnings = [];
             try {
@@ -901,7 +938,7 @@ const WEATHER = {
         let parsedTides = null;
         try {
             if (forecasts.tides && Array.isArray(forecasts.tides.days) && forecasts.tides.days.length > 0) {
-                parsedTides = this.parseWillyWeatherTides(forecasts.tides, locationName || pwsStationName, lat, lon);
+                parsedTides = this.parseWillyWeatherTides(forecasts.tides, wData._tideStationName || locationName || pwsStationName, lat, lon);
             }
         } catch (tideErr) {
             console.warn("[WillyWeather Tides] Parse notice:", tideErr);
@@ -1327,87 +1364,122 @@ const WEATHER = {
         };
     },
 
-    // Australian National Tide Reference Stations (LAT Chart Datum — Lowest Astronomical Tide)
-    // Parameters: z0 = Mean Sea Level above LAT (m), m2/s2/n2 = semi-diurnal lunar/solar amplitudes (m),
-    // k1/o1 = diurnal inequality amplitudes (m), phaseOffset = regional propagation lag (hours)
+    // Australian National Primary & Secondary Estuarine Tide Reference Stations (LAT Chart Datum — Lowest Astronomical Tide)
+    // Calibrated with Doodson / Schureman harmonic constituents (z0, m2, gM2, s2, gS2, n2, gN2, k1, gK1, o1, gO1 in standard time zone tzStd)
+    // plus secondary-port estuarine / lagoon hydraulic propagation lag (lagHours)
     AUSTRALIAN_TIDE_STATIONS: [
-        // NSW Coast & Estuaries
-        { name: "Tweed Heads (Gold Coast South), NSW", lat: -28.169, lon: 153.550, z0: 1.02, m2: 0.51, s2: 0.15, n2: 0.11, k1: 0.17, o1: 0.10, phaseOffset: 0.25 },
-        { name: "Ballina (Richmond River Bar), NSW", lat: -28.871, lon: 153.588, z0: 1.00, m2: 0.50, s2: 0.14, n2: 0.10, k1: 0.16, o1: 0.10, phaseOffset: 0.35 },
-        { name: "Yamba (Clarence River), NSW", lat: -29.431, lon: 153.363, z0: 1.02, m2: 0.51, s2: 0.14, n2: 0.10, k1: 0.16, o1: 0.10, phaseOffset: 0.42 },
-        { name: "Coffs Harbour, NSW", lat: -30.303, lon: 153.146, z0: 1.04, m2: 0.52, s2: 0.15, n2: 0.11, k1: 0.16, o1: 0.10, phaseOffset: 0.48 },
-        { name: "Port Macquarie (Hastings River), NSW", lat: -31.427, lon: 152.913, z0: 1.03, m2: 0.51, s2: 0.14, n2: 0.10, k1: 0.16, o1: 0.09, phaseOffset: 0.55 },
-        { name: "Forster / Tuncurry (Wallis Lake), NSW", lat: -32.176, lon: 152.508, z0: 0.98, m2: 0.48, s2: 0.13, n2: 0.09, k1: 0.15, o1: 0.09, phaseOffset: 0.62 },
-        { name: "Port Stephens (Nelson Bay), NSW", lat: -32.718, lon: 152.144, z0: 1.08, m2: 0.53, s2: 0.15, n2: 0.11, k1: 0.16, o1: 0.10, phaseOffset: 0.68 },
-        { name: "Newcastle Harbour, NSW", lat: -32.924, lon: 151.788, z0: 1.09, m2: 0.54, s2: 0.15, n2: 0.11, k1: 0.16, o1: 0.10, phaseOffset: 0.72 },
-        { name: "Sydney (Fort Denison / Harbour), NSW", lat: -33.855, lon: 151.225, z0: 1.08, m2: 0.52, s2: 0.15, n2: 0.11, k1: 0.15, o1: 0.09, phaseOffset: 0.80 },
-        { name: "Botany Bay / Port Hacking, NSW", lat: -34.006, lon: 151.218, z0: 1.07, m2: 0.52, s2: 0.15, n2: 0.11, k1: 0.15, o1: 0.09, phaseOffset: 0.82 },
-        { name: "Port Kembla (Wollongong), NSW", lat: -34.474, lon: 150.912, z0: 1.05, m2: 0.51, s2: 0.14, n2: 0.10, k1: 0.15, o1: 0.09, phaseOffset: 0.86 },
-        { name: "Jervis Bay (Huskisson), NSW", lat: -35.039, lon: 150.672, z0: 1.04, m2: 0.50, s2: 0.14, n2: 0.10, k1: 0.15, o1: 0.09, phaseOffset: 0.90 },
-        { name: "Batemans Bay (Clyde River Entrance), NSW", lat: -35.708, lon: 150.184, z0: 1.01, m2: 0.49, s2: 0.14, n2: 0.10, k1: 0.15, o1: 0.09, phaseOffset: 0.96 },
-        { name: "Narooma (Wagonga Inlet), NSW", lat: -36.216, lon: 150.136, z0: 0.99, m2: 0.48, s2: 0.13, n2: 0.09, k1: 0.15, o1: 0.09, phaseOffset: 1.02 },
-        { name: "Bermagui Harbour, NSW", lat: -36.425, lon: 150.083, z0: 0.98, m2: 0.47, s2: 0.13, n2: 0.09, k1: 0.15, o1: 0.09, phaseOffset: 1.05 },
-        { name: "Merimbula / Pambula Lake, NSW", lat: -36.897, lon: 149.919, z0: 0.97, m2: 0.46, s2: 0.13, n2: 0.09, k1: 0.15, o1: 0.09, phaseOffset: 1.10 },
-        { name: "Eden (Twofold Bay), NSW", lat: -37.072, lon: 149.908, z0: 0.96, m2: 0.46, s2: 0.13, n2: 0.09, k1: 0.15, o1: 0.09, phaseOffset: 1.14 },
+        // ================= NEW SOUTH WALES COAST, RIVERS & COASTAL LAGOONS =================
+        { name: "Tweed Heads (Tweed River Entrance), NSW", lat: -28.169, lon: 153.550, z0: 1.00, m2: 0.51, gM2: 242.0, s2: 0.14, gS2: 266.0, n2: 0.11, gN2: 220.0, k1: 0.17, gK1: 126.0, o1: 0.10, gO1: 86.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Brunswick Heads (Brunswick River), NSW", lat: -28.538, lon: 153.552, z0: 0.99, m2: 0.50, gM2: 241.0, s2: 0.14, gS2: 265.0, n2: 0.11, gN2: 219.0, k1: 0.16, gK1: 124.0, o1: 0.10, gO1: 84.0, tzStd: 10.0, lagHours: 0.05 },
+        { name: "Ballina (Richmond River Bar), NSW", lat: -28.871, lon: 153.588, z0: 0.98, m2: 0.50, gM2: 240.0, s2: 0.14, gS2: 264.0, n2: 0.11, gN2: 218.0, k1: 0.16, gK1: 123.0, o1: 0.10, gO1: 83.0, tzStd: 10.0, lagHours: 0.10 },
+        { name: "Yamba / Iluka (Clarence River Entrance), NSW", lat: -29.431, lon: 153.363, z0: 1.00, m2: 0.50, gM2: 239.5, s2: 0.13, gS2: 263.5, n2: 0.11, gN2: 217.5, k1: 0.16, gK1: 122.0, o1: 0.10, gO1: 82.0, tzStd: 10.0, lagHours: 0.10 },
+        { name: "Maclean (Lower Clarence River), NSW", lat: -29.458, lon: 153.197, z0: 0.78, m2: 0.36, gM2: 239.5, s2: 0.09, gS2: 263.5, n2: 0.08, gN2: 217.5, k1: 0.12, gK1: 122.0, o1: 0.07, gO1: 82.0, tzStd: 10.0, lagHours: 2.15 },
+        { name: "Coffs Harbour, NSW", lat: -30.303, lon: 153.146, z0: 1.01, m2: 0.51, gM2: 239.0, s2: 0.13, gS2: 263.0, n2: 0.11, gN2: 217.0, k1: 0.16, gK1: 121.0, o1: 0.10, gO1: 80.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Nambucca Heads (Nambucca River), NSW", lat: -30.649, lon: 153.012, z0: 0.96, m2: 0.46, gM2: 239.0, s2: 0.12, gS2: 263.0, n2: 0.10, gN2: 217.0, k1: 0.15, gK1: 120.5, o1: 0.09, gO1: 80.0, tzStd: 10.0, lagHours: 0.35 },
+        { name: "South West Rocks (Macleay River), NSW", lat: -30.884, lon: 153.040, z0: 0.99, m2: 0.49, gM2: 238.8, s2: 0.13, gS2: 262.8, n2: 0.11, gN2: 216.8, k1: 0.16, gK1: 120.0, o1: 0.10, gO1: 79.5, tzStd: 10.0, lagHours: 0.20 },
+        { name: "Port Macquarie (Hastings River), NSW", lat: -31.427, lon: 152.913, z0: 1.00, m2: 0.50, gM2: 238.6, s2: 0.13, gS2: 262.8, n2: 0.11, gN2: 216.5, k1: 0.16, gK1: 119.5, o1: 0.10, gO1: 79.0, tzStd: 10.0, lagHours: 0.15 },
+        { name: "Laurieton (Camden Haven Inlet), NSW", lat: -31.646, lon: 152.798, z0: 0.88, m2: 0.42, gM2: 238.6, s2: 0.11, gS2: 262.8, n2: 0.09, gN2: 216.5, k1: 0.14, gK1: 119.5, o1: 0.08, gO1: 79.0, tzStd: 10.0, lagHours: 0.65 },
+        { name: "Harrington / Crowdy Head (Manning River), NSW", lat: -31.874, lon: 152.695, z0: 0.98, m2: 0.48, gM2: 238.5, s2: 0.13, gS2: 262.8, n2: 0.11, gN2: 216.2, k1: 0.16, gK1: 119.0, o1: 0.09, gO1: 78.8, tzStd: 10.0, lagHours: 0.20 },
+        { name: "Forster / Tuncurry (Wallis Lake Entrance), NSW", lat: -32.176, lon: 152.508, z0: 0.82, m2: 0.39, gM2: 238.5, s2: 0.10, gS2: 262.8, n2: 0.09, gN2: 216.0, k1: 0.13, gK1: 118.5, o1: 0.08, gO1: 78.5, tzStd: 10.0, lagHours: 0.45 },
+        { name: "Port Stephens – Nelson Bay / Shoal Bay, NSW", lat: -32.718, lon: 152.144, z0: 1.05, m2: 0.51, gM2: 238.4, s2: 0.13, gS2: 262.8, n2: 0.115, gN2: 216.0, k1: 0.16, gK1: 118.0, o1: 0.095, gO1: 78.4, tzStd: 10.0, lagHours: 0.25 },
+        { name: "Port Stephens – Karuah / Lemon Tree Passage, NSW", lat: -32.658, lon: 151.972, z0: 1.02, m2: 0.49, gM2: 238.4, s2: 0.125, gS2: 262.8, n2: 0.11, gN2: 216.0, k1: 0.15, gK1: 118.0, o1: 0.09, gO1: 78.4, tzStd: 10.0, lagHours: 1.05 },
+        { name: "Newcastle Harbour, NSW", lat: -32.924, lon: 151.788, z0: 1.05, m2: 0.51, gM2: 238.4, s2: 0.13, gS2: 262.8, n2: 0.115, gN2: 216.0, k1: 0.16, gK1: 117.4, o1: 0.095, gO1: 78.4, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Swansea Channel (Lake Macquarie Entrance), NSW", lat: -33.086, lon: 151.646, z0: 0.88, m2: 0.43, gM2: 238.4, s2: 0.11, gS2: 262.8, n2: 0.095, gN2: 216.0, k1: 0.135, gK1: 117.4, o1: 0.08, gO1: 78.4, tzStd: 10.0, lagHours: 0.22 },
+        { name: "Lake Macquarie – Belmont / Warners Bay (East), NSW", lat: -33.035, lon: 151.655, z0: 0.50, m2: 0.29, gM2: 238.0, s2: 0.075, gS2: 262.0, n2: 0.065, gN2: 216.0, k1: 0.095, gK1: 119.5, o1: 0.060, gO1: 78.0, tzStd: 10.0, lagHours: 2.70 },
+        { name: "Lake Macquarie – Goonda Point / Wangi / Toronto, NSW", lat: -33.072, lon: 151.574, z0: 0.50, m2: 0.29, gM2: 238.0, s2: 0.075, gS2: 262.0, n2: 0.065, gN2: 216.0, k1: 0.095, gK1: 119.5, o1: 0.060, gO1: 78.0, tzStd: 10.0, lagHours: 2.75 },
+        { name: "Lake Macquarie – Morisset / Mannering Park (South), NSW", lat: -33.140, lon: 151.535, z0: 0.49, m2: 0.28, gM2: 238.0, s2: 0.072, gS2: 262.0, n2: 0.062, gN2: 216.0, k1: 0.092, gK1: 119.5, o1: 0.058, gO1: 78.0, tzStd: 10.0, lagHours: 2.85 },
+        { name: "Tuggerah Lakes (The Entrance Channel), NSW", lat: -33.345, lon: 151.501, z0: 0.48, m2: 0.26, gM2: 238.0, s2: 0.068, gS2: 262.0, n2: 0.058, gN2: 216.0, k1: 0.088, gK1: 119.5, o1: 0.055, gO1: 78.0, tzStd: 10.0, lagHours: 1.85 },
+        { name: "Brisbane Water (Ettalong / Gosford), NSW", lat: -33.485, lon: 151.340, z0: 0.86, m2: 0.42, gM2: 238.0, s2: 0.11, gS2: 262.0, n2: 0.095, gN2: 216.0, k1: 0.13, gK1: 119.5, o1: 0.08, gO1: 78.0, tzStd: 10.0, lagHours: 0.95 },
+        { name: "Broken Bay / Pittwater (Palm Beach), NSW", lat: -33.585, lon: 151.323, z0: 1.03, m2: 0.50, gM2: 238.0, s2: 0.13, gS2: 262.0, n2: 0.112, gN2: 216.0, k1: 0.15, gK1: 119.5, o1: 0.095, gO1: 78.0, tzStd: 10.0, lagHours: 0.10 },
+        { name: "Hawkesbury River (Brooklyn / Mooney Mooney), NSW", lat: -33.546, lon: 151.226, z0: 1.00, m2: 0.48, gM2: 238.0, s2: 0.125, gS2: 262.0, n2: 0.108, gN2: 216.0, k1: 0.145, gK1: 119.5, o1: 0.09, gO1: 78.0, tzStd: 10.0, lagHours: 0.65 },
+        { name: "Sydney (Fort Denison / Harbour), NSW", lat: -33.855, lon: 151.225, z0: 1.04, m2: 0.51, gM2: 238.0, s2: 0.13, gS2: 262.0, n2: 0.115, gN2: 216.0, k1: 0.15, gK1: 119.5, o1: 0.096, gO1: 78.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Parramatta River (Gladesville / Ryde), NSW", lat: -33.833, lon: 151.125, z0: 1.04, m2: 0.51, gM2: 238.0, s2: 0.13, gS2: 262.0, n2: 0.115, gN2: 216.0, k1: 0.15, gK1: 119.5, o1: 0.096, gO1: 78.0, tzStd: 10.0, lagHours: 0.25 },
+        { name: "Botany Bay (Kurnell / Brighton), NSW", lat: -33.996, lon: 151.215, z0: 1.04, m2: 0.51, gM2: 238.0, s2: 0.13, gS2: 262.0, n2: 0.115, gN2: 216.0, k1: 0.15, gK1: 119.5, o1: 0.096, gO1: 78.0, tzStd: 10.0, lagHours: 0.05 },
+        { name: "Georges River (Como / Lugarno), NSW", lat: -33.995, lon: 151.066, z0: 1.02, m2: 0.49, gM2: 238.0, s2: 0.125, gS2: 262.0, n2: 0.11, gN2: 216.0, k1: 0.145, gK1: 119.5, o1: 0.092, gO1: 78.0, tzStd: 10.0, lagHours: 0.75 },
+        { name: "Port Hacking (Cronulla / Lilli Pilli), NSW", lat: -34.072, lon: 151.132, z0: 1.01, m2: 0.49, gM2: 238.0, s2: 0.125, gS2: 262.0, n2: 0.11, gN2: 216.0, k1: 0.145, gK1: 119.5, o1: 0.092, gO1: 78.0, tzStd: 10.0, lagHours: 0.25 },
+        { name: "Port Kembla (Wollongong), NSW", lat: -34.474, lon: 150.912, z0: 1.02, m2: 0.50, gM2: 237.5, s2: 0.13, gS2: 261.5, n2: 0.112, gN2: 215.5, k1: 0.15, gK1: 119.0, o1: 0.095, gO1: 77.5, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Lake Illawarra (Windang / Basin), NSW", lat: -34.542, lon: 150.852, z0: 0.48, m2: 0.25, gM2: 237.5, s2: 0.065, gS2: 261.5, n2: 0.056, gN2: 215.5, k1: 0.085, gK1: 119.0, o1: 0.054, gO1: 77.5, tzStd: 10.0, lagHours: 2.10 },
+        { name: "Shoalhaven / Crookhaven Heads, NSW", lat: -34.902, lon: 150.760, z0: 0.98, m2: 0.48, gM2: 237.5, s2: 0.125, gS2: 261.5, n2: 0.108, gN2: 215.5, k1: 0.145, gK1: 118.5, o1: 0.092, gO1: 77.5, tzStd: 10.0, lagHours: 0.25 },
+        { name: "Jervis Bay (Huskisson), NSW", lat: -35.039, lon: 150.672, z0: 1.01, m2: 0.49, gM2: 237.0, s2: 0.13, gS2: 261.0, n2: 0.11, gN2: 215.0, k1: 0.15, gK1: 118.5, o1: 0.094, gO1: 77.0, tzStd: 10.0, lagHours: 0.05 },
+        { name: "St Georges Basin (Sussex Inlet), NSW", lat: -35.148, lon: 150.585, z0: 0.45, m2: 0.22, gM2: 237.0, s2: 0.058, gS2: 261.0, n2: 0.050, gN2: 215.0, k1: 0.080, gK1: 118.5, o1: 0.050, gO1: 77.0, tzStd: 10.0, lagHours: 2.65 },
+        { name: "Batemans Bay (Clyde River Entrance), NSW", lat: -35.708, lon: 150.184, z0: 0.99, m2: 0.48, gM2: 237.0, s2: 0.125, gS2: 261.0, n2: 0.108, gN2: 215.0, k1: 0.15, gK1: 118.0, o1: 0.094, gO1: 77.0, tzStd: 10.0, lagHours: 0.15 },
+        { name: "Tuross Head / Moruya River, NSW", lat: -36.058, lon: 150.132, z0: 0.92, m2: 0.44, gM2: 237.0, s2: 0.115, gS2: 261.0, n2: 0.10, gN2: 215.0, k1: 0.14, gK1: 118.0, o1: 0.088, gO1: 77.0, tzStd: 10.0, lagHours: 0.35 },
+        { name: "Narooma (Wagonga Inlet), NSW", lat: -36.216, lon: 150.136, z0: 0.94, m2: 0.45, gM2: 237.0, s2: 0.12, gS2: 261.0, n2: 0.102, gN2: 215.0, k1: 0.145, gK1: 118.0, o1: 0.09, gO1: 77.0, tzStd: 10.0, lagHours: 0.30 },
+        { name: "Bermagui Harbour, NSW", lat: -36.425, lon: 150.083, z0: 0.96, m2: 0.46, gM2: 236.5, s2: 0.12, gS2: 260.5, n2: 0.104, gN2: 214.5, k1: 0.15, gK1: 117.5, o1: 0.092, gO1: 76.5, tzStd: 10.0, lagHours: 0.05 },
+        { name: "Merimbula / Pambula Lake, NSW", lat: -36.897, lon: 149.919, z0: 0.94, m2: 0.45, gM2: 236.5, s2: 0.12, gS2: 260.5, n2: 0.102, gN2: 214.5, k1: 0.15, gK1: 117.5, o1: 0.092, gO1: 76.5, tzStd: 10.0, lagHours: 0.35 },
+        { name: "Eden (Twofold Bay), NSW", lat: -37.072, lon: 149.908, z0: 0.95, m2: 0.45, gM2: 236.0, s2: 0.12, gS2: 260.0, n2: 0.102, gN2: 214.0, k1: 0.15, gK1: 117.0, o1: 0.094, gO1: 76.0, tzStd: 10.0, lagHours: 0.0 },
 
-        // Victoria Coast, Bays & Estuaries
-        { name: "Mallacoota Inlet, VIC", lat: -37.567, lon: 149.758, z0: 0.92, m2: 0.44, s2: 0.12, n2: 0.08, k1: 0.15, o1: 0.09, phaseOffset: 1.25 },
-        { name: "Marlo (Snowy River Estuary), VIC", lat: -37.798, lon: 148.532, z0: 0.88, m2: 0.41, s2: 0.11, n2: 0.08, k1: 0.15, o1: 0.09, phaseOffset: 1.40 },
-        { name: "Lakes Entrance (Gippsland Lakes), VIC", lat: -37.888, lon: 147.974, z0: 0.85, m2: 0.39, s2: 0.10, n2: 0.07, k1: 0.14, o1: 0.09, phaseOffset: 1.55 },
-        { name: "Port Albert / Corner Inlet, VIC", lat: -38.671, lon: 146.695, z0: 1.42, m2: 0.78, s2: 0.21, n2: 0.14, k1: 0.19, o1: 0.12, phaseOffset: 2.85 },
-        { name: "Welshpool Pier (Corner Inlet), VIC", lat: -38.701, lon: 146.450, z0: 1.48, m2: 0.82, s2: 0.22, n2: 0.15, k1: 0.20, o1: 0.12, phaseOffset: 2.95 },
-        { name: "Inverloch (Anderson Inlet), VIC", lat: -38.642, lon: 145.730, z0: 1.38, m2: 0.72, s2: 0.20, n2: 0.13, k1: 0.18, o1: 0.11, phaseOffset: 3.10 },
-        { name: "San Remo / Phillip Island, VIC", lat: -38.520, lon: 145.368, z0: 1.52, m2: 0.84, s2: 0.23, n2: 0.15, k1: 0.20, o1: 0.13, phaseOffset: 3.25 },
-        { name: "Stony Point (Western Port), VIC", lat: -38.373, lon: 145.222, z0: 1.72, m2: 0.96, s2: 0.26, n2: 0.17, k1: 0.22, o1: 0.14, phaseOffset: 3.55 },
-        { name: "Port Phillip Heads (Queenscliff), VIC", lat: -38.272, lon: 144.661, z0: 0.94, m2: 0.45, s2: 0.13, n2: 0.09, k1: 0.16, o1: 0.10, phaseOffset: 3.30 },
-        { name: "Geelong (Corio Bay), VIC", lat: -38.143, lon: 144.364, z0: 0.62, m2: 0.29, s2: 0.08, n2: 0.06, k1: 0.12, o1: 0.08, phaseOffset: 5.75 },
-        { name: "Williamstown (Melbourne / Yarra Mouth), VIC", lat: -37.866, lon: 144.912, z0: 0.58, m2: 0.27, s2: 0.07, n2: 0.05, k1: 0.11, o1: 0.08, phaseOffset: 5.95 },
-        { name: "Lorne / Aireys Inlet, VIC", lat: -38.543, lon: 143.978, z0: 1.02, m2: 0.48, s2: 0.14, n2: 0.09, k1: 0.18, o1: 0.12, phaseOffset: 3.45 },
-        { name: "Apollo Bay, VIC", lat: -38.755, lon: 143.673, z0: 1.00, m2: 0.46, s2: 0.14, n2: 0.09, k1: 0.18, o1: 0.12, phaseOffset: 3.60 },
-        { name: "Warrnambool (Hopkins River Mouth), VIC", lat: -38.399, lon: 142.478, z0: 0.78, m2: 0.31, s2: 0.13, n2: 0.07, k1: 0.19, o1: 0.13, phaseOffset: 4.10 },
-        { name: "Port Fairy (Moyne River), VIC", lat: -38.389, lon: 142.238, z0: 0.76, m2: 0.30, s2: 0.13, n2: 0.07, k1: 0.19, o1: 0.13, phaseOffset: 4.20 },
-        { name: "Portland Bay, VIC", lat: -38.347, lon: 141.608, z0: 0.74, m2: 0.28, s2: 0.13, n2: 0.06, k1: 0.19, o1: 0.13, phaseOffset: 4.35 },
-        { name: "Nelson (Glenelg River Estuary), VIC", lat: -38.055, lon: 141.010, z0: 0.72, m2: 0.26, s2: 0.12, n2: 0.06, k1: 0.19, o1: 0.13, phaseOffset: 4.45 },
+        // ================= VICTORIA COAST, BAYS & ESTUARIES =================
+        { name: "Mallacoota Inlet, VIC", lat: -37.567, lon: 149.758, z0: 0.72, m2: 0.34, gM2: 238.0, s2: 0.09, gS2: 262.0, n2: 0.075, gN2: 216.0, k1: 0.13, gK1: 120.0, o1: 0.085, gO1: 79.0, tzStd: 10.0, lagHours: 0.75 },
+        { name: "Marlo (Snowy River Estuary), VIC", lat: -37.798, lon: 148.532, z0: 0.82, m2: 0.39, gM2: 244.0, s2: 0.10, gS2: 270.0, n2: 0.085, gN2: 222.0, k1: 0.15, gK1: 126.0, o1: 0.095, gO1: 86.0, tzStd: 10.0, lagHours: 0.35 },
+        { name: "Lakes Entrance (Ocean Bar), VIC", lat: -37.888, lon: 147.974, z0: 0.80, m2: 0.38, gM2: 248.0, s2: 0.10, gS2: 275.0, n2: 0.082, gN2: 226.0, k1: 0.14, gK1: 130.0, o1: 0.092, gO1: 90.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Gippsland Lakes – Metung / Paynesville, VIC", lat: -37.892, lon: 147.854, z0: 0.42, m2: 0.18, gM2: 248.0, s2: 0.05, gS2: 275.0, n2: 0.04, gN2: 226.0, k1: 0.08, gK1: 130.0, o1: 0.05, gO1: 90.0, tzStd: 10.0, lagHours: 2.60 },
+        { name: "Port Albert / Corner Inlet, VIC", lat: -38.671, lon: 146.695, z0: 1.42, m2: 0.78, gM2: 332.0, s2: 0.20, gS2: 30.0, n2: 0.15, gN2: 308.0, k1: 0.19, gK1: 175.0, o1: 0.12, gO1: 140.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Welshpool Pier (Corner Inlet), VIC", lat: -38.701, lon: 146.450, z0: 1.48, m2: 0.82, gM2: 336.0, s2: 0.21, gS2: 35.0, n2: 0.16, gN2: 312.0, k1: 0.20, gK1: 178.0, o1: 0.12, gO1: 142.0, tzStd: 10.0, lagHours: 0.25 },
+        { name: "Inverloch (Anderson Inlet), VIC", lat: -38.642, lon: 145.730, z0: 1.35, m2: 0.72, gM2: 348.0, s2: 0.19, gS2: 52.0, n2: 0.14, gN2: 324.0, k1: 0.18, gK1: 185.0, o1: 0.11, gO1: 148.0, tzStd: 10.0, lagHours: 0.35 },
+        { name: "San Remo / Phillip Island, VIC", lat: -38.520, lon: 145.368, z0: 1.50, m2: 0.82, gM2: 354.0, s2: 0.22, gS2: 60.0, n2: 0.16, gN2: 330.0, k1: 0.20, gK1: 188.0, o1: 0.13, gO1: 152.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Stony Point (Western Port), VIC", lat: -38.373, lon: 145.222, z0: 1.72, m2: 0.95, gM2: 6.0, s2: 0.25, gS2: 74.0, n2: 0.18, gN2: 342.0, k1: 0.22, gK1: 194.0, o1: 0.14, gO1: 156.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Port Phillip Heads (Queenscliff), VIC", lat: -38.272, lon: 144.661, z0: 0.68, m2: 0.28, gM2: 7.0, s2: 0.09, gS2: 80.0, n2: 0.06, gN2: 345.0, k1: 0.16, gK1: 195.0, o1: 0.12, gO1: 158.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Mornington / Frankston (Port Phillip East), VIC", lat: -38.214, lon: 145.035, z0: 0.62, m2: 0.24, gM2: 7.0, s2: 0.07, gS2: 80.0, n2: 0.05, gN2: 345.0, k1: 0.12, gK1: 195.0, o1: 0.09, gO1: 158.0, tzStd: 10.0, lagHours: 2.35 },
+        { name: "Geelong (Corio Bay), VIC", lat: -38.143, lon: 144.364, z0: 0.62, m2: 0.25, gM2: 7.0, s2: 0.07, gS2: 80.0, n2: 0.05, gN2: 345.0, k1: 0.12, gK1: 195.0, o1: 0.09, gO1: 158.0, tzStd: 10.0, lagHours: 2.85 },
+        { name: "Williamstown (Melbourne / Yarra Mouth), VIC", lat: -37.866, lon: 144.912, z0: 0.64, m2: 0.24, gM2: 7.0, s2: 0.07, gS2: 80.0, n2: 0.05, gN2: 345.0, k1: 0.12, gK1: 195.0, o1: 0.09, gO1: 158.0, tzStd: 10.0, lagHours: 2.65 },
+        { name: "Lorne / Aireys Inlet, VIC", lat: -38.543, lon: 143.978, z0: 0.98, m2: 0.45, gM2: 345.0, s2: 0.14, gS2: 50.0, n2: 0.09, gN2: 322.0, k1: 0.18, gK1: 175.0, o1: 0.12, gO1: 138.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Apollo Bay, VIC", lat: -38.755, lon: 143.673, z0: 0.96, m2: 0.43, gM2: 342.0, s2: 0.14, gS2: 46.0, n2: 0.09, gN2: 320.0, k1: 0.18, gK1: 172.0, o1: 0.12, gO1: 135.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Warrnambool (Hopkins River Mouth), VIC", lat: -38.399, lon: 142.478, z0: 0.76, m2: 0.28, gM2: 332.0, s2: 0.13, gS2: 38.0, n2: 0.06, gN2: 310.0, k1: 0.19, gK1: 162.0, o1: 0.13, gO1: 126.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Port Fairy (Moyne River), VIC", lat: -38.389, lon: 142.238, z0: 0.74, m2: 0.27, gM2: 330.0, s2: 0.13, gS2: 36.0, n2: 0.06, gN2: 308.0, k1: 0.19, gK1: 160.0, o1: 0.13, gO1: 124.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Portland Bay, VIC", lat: -38.347, lon: 141.608, z0: 0.72, m2: 0.25, gM2: 328.0, s2: 0.13, gS2: 34.0, n2: 0.06, gN2: 306.0, k1: 0.19, gK1: 158.0, o1: 0.13, gO1: 122.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Nelson (Glenelg River Estuary), VIC", lat: -38.055, lon: 141.010, z0: 0.68, m2: 0.22, gM2: 326.0, s2: 0.12, gS2: 32.0, n2: 0.05, gN2: 304.0, k1: 0.18, gK1: 155.0, o1: 0.12, gO1: 120.0, tzStd: 10.0, lagHours: 0.45 },
 
-        // Tasmania Coast & Estuaries
-        { name: "St Helens (Georges Bay), TAS", lat: -41.320, lon: 148.248, z0: 0.85, m2: 0.40, s2: 0.10, n2: 0.08, k1: 0.16, o1: 0.10, phaseOffset: 1.80 },
-        { name: "Hobart (Derwent Estuary), TAS", lat: -42.882, lon: 147.335, z0: 0.92, m2: 0.38, s2: 0.09, n2: 0.08, k1: 0.21, o1: 0.14, phaseOffset: 2.15 },
-        { name: "Low Head (Tamar River Estuary), TAS", lat: -41.062, lon: 146.790, z0: 1.82, m2: 1.05, s2: 0.24, n2: 0.20, k1: 0.20, o1: 0.13, phaseOffset: 3.40 },
-        { name: "Devonport (Mersey River), TAS", lat: -41.180, lon: 146.364, z0: 1.85, m2: 1.08, s2: 0.25, n2: 0.20, k1: 0.20, o1: 0.13, phaseOffset: 3.50 },
-        { name: "Burnie / Wynyard, TAS", lat: -41.052, lon: 145.908, z0: 1.78, m2: 1.02, s2: 0.24, n2: 0.19, k1: 0.19, o1: 0.12, phaseOffset: 3.60 },
-        { name: "Strahan (Macquarie Harbour), TAS", lat: -42.154, lon: 145.328, z0: 0.55, m2: 0.20, s2: 0.06, n2: 0.04, k1: 0.15, o1: 0.10, phaseOffset: 4.10 },
+        // ================= TASMANIA COAST & ESTUARIES =================
+        { name: "St Helens (Georges Bay), TAS", lat: -41.320, lon: 148.248, z0: 0.85, m2: 0.38, gM2: 222.0, s2: 0.09, gS2: 262.0, n2: 0.08, gN2: 198.0, k1: 0.19, gK1: 108.0, o1: 0.13, gO1: 70.0, tzStd: 10.0, lagHours: 0.55 },
+        { name: "Swansea / Great Oyster Bay, TAS", lat: -42.124, lon: 148.077, z0: 0.88, m2: 0.34, gM2: 215.0, s2: 0.07, gS2: 258.0, n2: 0.07, gN2: 192.0, k1: 0.22, gK1: 102.0, o1: 0.15, gO1: 64.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Hobart (Derwent Estuary), TAS", lat: -42.882, lon: 147.335, z0: 0.92, m2: 0.24, gM2: 205.0, s2: 0.05, gS2: 255.0, n2: 0.06, gN2: 180.0, k1: 0.25, gK1: 95.0, o1: 0.16, gO1: 58.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Low Head (Tamar River Estuary), TAS", lat: -41.062, lon: 146.790, z0: 1.82, m2: 1.05, gM2: 334.0, s2: 0.24, gS2: 38.0, n2: 0.20, gN2: 310.0, k1: 0.20, gK1: 175.0, o1: 0.13, gO1: 140.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Devonport (Mersey River), TAS", lat: -41.180, lon: 146.364, z0: 1.85, m2: 1.08, gM2: 338.0, s2: 0.25, gS2: 42.0, n2: 0.20, gN2: 314.0, k1: 0.20, gK1: 178.0, o1: 0.13, gO1: 142.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Burnie / Wynyard, TAS", lat: -41.052, lon: 145.908, z0: 1.78, m2: 1.02, gM2: 342.0, s2: 0.24, gS2: 46.0, n2: 0.19, gN2: 318.0, k1: 0.19, gK1: 180.0, o1: 0.12, gO1: 144.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Strahan (Macquarie Harbour), TAS", lat: -42.154, lon: 145.328, z0: 0.55, m2: 0.18, gM2: 330.0, s2: 0.06, gS2: 28.0, n2: 0.04, gN2: 306.0, k1: 0.15, gK1: 152.0, o1: 0.10, gO1: 118.0, tzStd: 10.0, lagHours: 1.10 },
 
-        // Queensland Coast & Estuaries
-        { name: "Gold Coast Seaway, QLD", lat: -27.939, lon: 153.431, z0: 1.02, m2: 0.52, s2: 0.15, n2: 0.11, k1: 0.18, o1: 0.10, phaseOffset: 0.15 },
-        { name: "Brisbane Bar (Moreton Bay), QLD", lat: -27.367, lon: 153.167, z0: 1.34, m2: 0.72, s2: 0.21, n2: 0.14, k1: 0.22, o1: 0.12, phaseOffset: 1.15 },
-        { name: "Mooloolaba (Sunshine Coast), QLD", lat: -26.683, lon: 153.133, z0: 1.10, m2: 0.56, s2: 0.17, n2: 0.11, k1: 0.19, o1: 0.11, phaseOffset: 0.45 },
-        { name: "Noosa Head / Bar, QLD", lat: -26.382, lon: 153.091, z0: 1.08, m2: 0.55, s2: 0.16, n2: 0.11, k1: 0.19, o1: 0.11, phaseOffset: 0.50 },
-        { name: "Hervey Bay (Urangan), QLD", lat: -25.298, lon: 152.908, z0: 2.15, m2: 1.18, s2: 0.38, n2: 0.23, k1: 0.28, o1: 0.15, phaseOffset: 1.35 },
-        { name: "Bundaberg (Burnett Heads), QLD", lat: -24.760, lon: 152.404, z0: 1.72, m2: 0.94, s2: 0.31, n2: 0.18, k1: 0.25, o1: 0.14, phaseOffset: 1.20 },
-        { name: "Gladstone Harbour, QLD", lat: -23.835, lon: 151.255, z0: 2.45, m2: 1.38, s2: 0.46, n2: 0.27, k1: 0.31, o1: 0.16, phaseOffset: 1.45 },
-        { name: "Mackay Outer Harbour, QLD", lat: -21.110, lon: 149.228, z0: 3.10, m2: 1.78, s2: 0.62, n2: 0.35, k1: 0.36, o1: 0.18, phaseOffset: 1.85 },
-        { name: "Airlie Beach / Shute Harbour, QLD", lat: -20.292, lon: 148.786, z0: 2.25, m2: 1.22, s2: 0.44, n2: 0.24, k1: 0.32, o1: 0.16, phaseOffset: 1.75 },
-        { name: "Townsville Harbour, QLD", lat: -19.252, lon: 146.832, z0: 1.92, m2: 0.88, s2: 0.38, n2: 0.19, k1: 0.34, o1: 0.16, phaseOffset: 1.25 },
-        { name: "Lucinda / Hinchinbrook Channel, QLD", lat: -18.522, lon: 146.332, z0: 1.90, m2: 0.86, s2: 0.37, n2: 0.18, k1: 0.34, o1: 0.16, phaseOffset: 1.20 },
-        { name: "Cairns (Trinity Inlet), QLD", lat: -16.925, lon: 145.781, z0: 1.68, m2: 0.72, s2: 0.33, n2: 0.16, k1: 0.32, o1: 0.15, phaseOffset: 1.10 },
-        { name: "Port Douglas, QLD", lat: -16.484, lon: 145.462, z0: 1.62, m2: 0.70, s2: 0.32, n2: 0.15, k1: 0.31, o1: 0.15, phaseOffset: 1.08 },
-        { name: "Weipa (Embley River), QLD", lat: -12.668, lon: 141.865, z0: 1.65, m2: 0.42, s2: 0.16, n2: 0.10, k1: 0.52, o1: 0.32, phaseOffset: 4.50 },
+        // ================= QUEENSLAND COAST, CHANNELS & ESTUARIES =================
+        { name: "Gold Coast Seaway, QLD", lat: -27.939, lon: 153.431, z0: 1.00, m2: 0.52, gM2: 243.0, s2: 0.15, gS2: 267.0, n2: 0.11, gN2: 221.0, k1: 0.18, gK1: 128.0, o1: 0.10, gO1: 88.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Southport Broadwater / Jumpinpin, QLD", lat: -27.798, lon: 153.438, z0: 0.92, m2: 0.46, gM2: 243.0, s2: 0.13, gS2: 267.0, n2: 0.10, gN2: 221.0, k1: 0.16, gK1: 128.0, o1: 0.09, gO1: 88.0, tzStd: 10.0, lagHours: 0.65 },
+        { name: "Brisbane Bar (Moreton Bay), QLD", lat: -27.367, lon: 153.167, z0: 1.28, m2: 0.72, gM2: 269.0, s2: 0.20, gS2: 295.0, n2: 0.14, gN2: 250.0, k1: 0.21, gK1: 172.0, o1: 0.12, gO1: 135.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Bribie Island / Pumicestone Passage, QLD", lat: -27.075, lon: 153.155, z0: 1.15, m2: 0.62, gM2: 265.0, s2: 0.18, gS2: 290.0, n2: 0.12, gN2: 246.0, k1: 0.20, gK1: 168.0, o1: 0.11, gO1: 132.0, tzStd: 10.0, lagHours: 0.45 },
+        { name: "Mooloolaba (Sunshine Coast), QLD", lat: -26.683, lon: 153.133, z0: 1.08, m2: 0.56, gM2: 248.0, s2: 0.17, gS2: 272.0, n2: 0.11, gN2: 226.0, k1: 0.19, gK1: 142.0, o1: 0.11, gO1: 104.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Noosa Head / Noosa River Bar, QLD", lat: -26.382, lon: 153.091, z0: 1.04, m2: 0.54, gM2: 249.0, s2: 0.16, gS2: 273.0, n2: 0.11, gN2: 227.0, k1: 0.19, gK1: 144.0, o1: 0.11, gO1: 106.0, tzStd: 10.0, lagHours: 0.15 },
+        { name: "Tin Can Bay / Great Sandy Strait, QLD", lat: -25.902, lon: 153.012, z0: 1.48, m2: 0.78, gM2: 266.0, s2: 0.24, gS2: 292.0, n2: 0.16, gN2: 244.0, k1: 0.23, gK1: 165.0, o1: 0.13, gO1: 128.0, tzStd: 10.0, lagHours: 0.45 },
+        { name: "Hervey Bay (Urangan), QLD", lat: -25.298, lon: 152.908, z0: 2.12, m2: 1.18, gM2: 272.0, s2: 0.38, gS2: 298.0, n2: 0.23, gN2: 250.0, k1: 0.28, gK1: 175.0, o1: 0.15, gO1: 138.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Bundaberg (Burnett Heads), QLD", lat: -24.760, lon: 152.404, z0: 1.70, m2: 0.94, gM2: 265.0, s2: 0.31, gS2: 288.0, n2: 0.18, gN2: 243.0, k1: 0.25, gK1: 172.0, o1: 0.14, gO1: 135.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Gladstone Harbour, QLD", lat: -23.835, lon: 151.255, z0: 2.42, m2: 1.38, gM2: 276.0, s2: 0.46, gS2: 302.0, n2: 0.27, gN2: 254.0, k1: 0.31, gK1: 180.0, o1: 0.16, gO1: 142.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Port Alma / Fitzroy Estuary, QLD", lat: -23.584, lon: 150.861, z0: 2.68, m2: 1.55, gM2: 282.0, s2: 0.52, gS2: 308.0, n2: 0.30, gN2: 260.0, k1: 0.33, gK1: 184.0, o1: 0.17, gO1: 146.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Mackay Outer Harbour, QLD", lat: -21.110, lon: 149.228, z0: 3.10, m2: 1.78, gM2: 304.0, s2: 0.62, gS2: 334.0, n2: 0.35, gN2: 282.0, k1: 0.36, gK1: 192.0, o1: 0.18, gO1: 154.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Airlie Beach / Shute Harbour, QLD", lat: -20.292, lon: 148.786, z0: 2.24, m2: 1.22, gM2: 302.0, s2: 0.44, gS2: 330.0, n2: 0.24, gN2: 280.0, k1: 0.32, gK1: 192.0, o1: 0.16, gO1: 154.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Townsville Harbour, QLD", lat: -19.252, lon: 146.832, z0: 1.88, m2: 0.78, gM2: 279.0, s2: 0.42, gS2: 248.0, n2: 0.19, gN2: 256.0, k1: 0.34, gK1: 193.0, o1: 0.16, gO1: 157.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Lucinda / Hinchinbrook Channel, QLD", lat: -18.522, lon: 146.332, z0: 1.85, m2: 0.76, gM2: 279.0, s2: 0.40, gS2: 248.0, n2: 0.18, gN2: 256.0, k1: 0.33, gK1: 193.0, o1: 0.16, gO1: 157.0, tzStd: 10.0, lagHours: 0.15 },
+        { name: "Cairns (Trinity Inlet), QLD", lat: -16.925, lon: 145.781, z0: 1.62, m2: 0.58, gM2: 279.0, s2: 0.33, gS2: 248.0, n2: 0.16, gN2: 256.0, k1: 0.31, gK1: 193.0, o1: 0.15, gO1: 157.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Port Douglas, QLD", lat: -16.484, lon: 145.462, z0: 1.58, m2: 0.56, gM2: 278.0, s2: 0.32, gS2: 247.0, n2: 0.15, gN2: 255.0, k1: 0.30, gK1: 192.0, o1: 0.15, gO1: 156.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Cooktown (Endeavour River), QLD", lat: -15.462, lon: 145.252, z0: 1.50, m2: 0.52, gM2: 277.0, s2: 0.30, gS2: 246.0, n2: 0.14, gN2: 254.0, k1: 0.29, gK1: 191.0, o1: 0.14, gO1: 155.0, tzStd: 10.0, lagHours: 0.0 },
+        { name: "Weipa (Embley River), QLD", lat: -12.668, lon: 141.865, z0: 1.68, m2: 0.38, gM2: 72.0, s2: 0.14, gS2: 120.0, n2: 0.09, gN2: 50.0, k1: 0.55, gK1: 25.0, o1: 0.34, gO1: 350.0, tzStd: 10.0, lagHours: 0.0 },
 
-        // South Australia Coast
-        { name: "Victor Harbor (Murray Mouth), SA", lat: -35.562, lon: 138.628, z0: 0.72, m2: 0.24, s2: 0.16, n2: 0.05, k1: 0.22, o1: 0.15, phaseOffset: 4.70 },
-        { name: "Outer Harbor (Adelaide), SA", lat: -34.780, lon: 138.481, z0: 1.48, m2: 0.56, s2: 0.52, n2: 0.10, k1: 0.26, o1: 0.17, phaseOffset: 5.30 },
-        { name: "Port Lincoln, SA", lat: -34.722, lon: 135.869, z0: 1.02, m2: 0.34, s2: 0.30, n2: 0.06, k1: 0.23, o1: 0.16, phaseOffset: 5.10 },
-        { name: "Ceduna (Thevenard), SA", lat: -32.148, lon: 133.642, z0: 1.08, m2: 0.38, s2: 0.34, n2: 0.07, k1: 0.22, o1: 0.15, phaseOffset: 4.90 },
+        // ================= SOUTH AUSTRALIA COAST & GULFS =================
+        { name: "Victor Harbor (Murray Mouth), SA", lat: -35.562, lon: 138.628, z0: 0.68, m2: 0.22, gM2: 42.0, s2: 0.18, gS2: 98.0, n2: 0.05, gN2: 20.0, k1: 0.22, gK1: 28.0, o1: 0.15, gO1: 8.0, tzStd: 9.5, lagHours: 0.0 },
+        { name: "Outer Harbor (Port Adelaide), SA", lat: -34.780, lon: 138.481, z0: 1.28, m2: 0.52, gM2: 108.0, s2: 0.52, gS2: 168.0, n2: 0.09, gN2: 85.0, k1: 0.25, gK1: 35.0, o1: 0.16, gO1: 15.0, tzStd: 9.5, lagHours: 0.0 },
+        { name: "Wallaroo (Spencer Gulf), SA", lat: -33.928, lon: 137.622, z0: 1.02, m2: 0.28, gM2: 96.0, s2: 0.28, gS2: 156.0, n2: 0.05, gN2: 74.0, k1: 0.24, gK1: 38.0, o1: 0.16, gO1: 18.0, tzStd: 9.5, lagHours: 0.0 },
+        { name: "Port Lincoln, SA", lat: -34.722, lon: 135.869, z0: 0.96, m2: 0.28, gM2: 58.0, s2: 0.28, gS2: 118.0, n2: 0.05, gN2: 36.0, k1: 0.23, gK1: 28.0, o1: 0.16, gO1: 8.0, tzStd: 9.5, lagHours: 0.0 },
+        { name: "Ceduna (Thevenard), SA", lat: -32.148, lon: 133.642, z0: 1.04, m2: 0.34, gM2: 38.0, s2: 0.34, gS2: 96.0, n2: 0.06, gN2: 16.0, k1: 0.22, gK1: 22.0, o1: 0.15, gO1: 2.0, tzStd: 9.5, lagHours: 0.0 },
 
-        // Western Australia & Northern Territory Coast
-        { name: "Esperance, WA", lat: -33.868, lon: 121.895, z0: 0.68, m2: 0.16, s2: 0.14, n2: 0.04, k1: 0.20, o1: 0.14, phaseOffset: 6.20 },
-        { name: "Albany (King George Sound), WA", lat: -35.035, lon: 117.892, z0: 0.66, m2: 0.14, s2: 0.12, n2: 0.04, k1: 0.21, o1: 0.15, phaseOffset: 6.45 },
-        { name: "Bunbury, WA", lat: -33.318, lon: 115.638, z0: 0.62, m2: 0.12, s2: 0.10, n2: 0.03, k1: 0.20, o1: 0.15, phaseOffset: 6.80 },
-        { name: "Fremantle (Swan River Mouth), WA", lat: -32.056, lon: 115.738, z0: 0.64, m2: 0.11, s2: 0.09, n2: 0.03, k1: 0.20, o1: 0.15, phaseOffset: 6.95 },
-        { name: "Geraldton, WA", lat: -28.775, lon: 114.595, z0: 0.68, m2: 0.15, s2: 0.11, n2: 0.04, k1: 0.20, o1: 0.14, phaseOffset: 6.75 },
-        { name: "Exmouth, WA", lat: -21.955, lon: 114.142, z0: 1.48, m2: 0.68, s2: 0.32, n2: 0.14, k1: 0.24, o1: 0.15, phaseOffset: 6.10 },
-        { name: "Broome, WA", lat: -18.001, lon: 122.219, z0: 4.45, m2: 2.38, s2: 1.42, n2: 0.44, k1: 0.34, o1: 0.20, phaseOffset: 5.60 },
-        { name: "Darwin Harbour, NT", lat: -12.472, lon: 130.846, z0: 3.95, m2: 1.98, s2: 1.04, n2: 0.38, k1: 0.58, o1: 0.34, phaseOffset: 5.15 }
+        // ================= WESTERN AUSTRALIA & NORTHERN TERRITORY =================
+        { name: "Esperance, WA", lat: -33.868, lon: 121.895, z0: 0.68, m2: 0.12, gM2: 318.0, s2: 0.12, gS2: 355.0, n2: 0.03, gN2: 298.0, k1: 0.19, gK1: 315.0, o1: 0.13, gO1: 282.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Albany (King George Sound), WA", lat: -35.035, lon: 117.892, z0: 0.68, m2: 0.10, gM2: 310.0, s2: 0.10, gS2: 345.0, n2: 0.03, gN2: 290.0, k1: 0.19, gK1: 308.0, o1: 0.13, gO1: 274.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Bunbury, WA", lat: -33.318, lon: 115.638, z0: 0.66, m2: 0.06, gM2: 290.0, s2: 0.06, gS2: 302.0, n2: 0.02, gN2: 274.0, k1: 0.18, gK1: 295.0, o1: 0.13, gO1: 262.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Mandurah (Peel-Harvey Estuary), WA", lat: -32.528, lon: 115.721, z0: 0.56, m2: 0.04, gM2: 286.0, s2: 0.04, gS2: 296.0, n2: 0.02, gN2: 270.0, k1: 0.14, gK1: 292.0, o1: 0.10, gO1: 258.0, tzStd: 8.0, lagHours: 0.65 },
+        { name: "Fremantle (Swan River Mouth), WA", lat: -32.056, lon: 115.738, z0: 0.76, m2: 0.05, gM2: 285.0, s2: 0.05, gS2: 295.0, n2: 0.02, gN2: 270.0, k1: 0.18, gK1: 292.0, o1: 0.13, gO1: 258.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Geraldton, WA", lat: -28.775, lon: 114.595, z0: 0.74, m2: 0.09, gM2: 288.0, s2: 0.08, gS2: 305.0, n2: 0.03, gN2: 272.0, k1: 0.19, gK1: 290.0, o1: 0.13, gO1: 258.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Carnarvon, WA", lat: -24.884, lon: 113.652, z0: 0.98, m2: 0.30, gM2: 296.0, s2: 0.15, gS2: 342.0, n2: 0.06, gN2: 276.0, k1: 0.22, gK1: 288.0, o1: 0.14, gO1: 262.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Exmouth, WA", lat: -21.955, lon: 114.142, z0: 1.48, m2: 0.68, gM2: 312.0, s2: 0.32, gS2: 18.0, n2: 0.14, gN2: 290.0, k1: 0.24, gK1: 295.0, o1: 0.15, gO1: 270.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Dampier / Karratha, WA", lat: -20.662, lon: 116.712, z0: 2.55, m2: 1.32, gM2: 308.0, s2: 0.78, gS2: 16.0, n2: 0.24, gN2: 286.0, k1: 0.28, gK1: 300.0, o1: 0.16, gO1: 276.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Broome, WA", lat: -18.001, lon: 122.219, z0: 4.45, m2: 2.38, gM2: 310.0, s2: 1.42, gS2: 18.0, n2: 0.44, gN2: 288.0, k1: 0.34, gK1: 306.0, o1: 0.20, gO1: 282.0, tzStd: 8.0, lagHours: 0.0 },
+        { name: "Darwin Harbour, NT", lat: -12.472, lon: 130.846, z0: 4.15, m2: 2.15, gM2: 123.0, s2: 1.08, gS2: 178.0, n2: 0.40, gN2: 101.0, k1: 0.58, gK1: 325.0, o1: 0.34, gO1: 302.0, tzStd: 9.5, lagHours: 0.0 },
+        { name: "Gove Harbour (Nhulunbuy), NT", lat: -12.202, lon: 136.678, z0: 2.05, m2: 0.88, gM2: 238.0, s2: 0.34, gS2: 296.0, n2: 0.18, gN2: 216.0, k1: 0.42, gK1: 332.0, o1: 0.26, gO1: 305.0, tzStd: 9.5, lagHours: 0.0 }
     ],
 
     findNearestTideStation(lat, lon) {
@@ -1515,60 +1587,72 @@ const WEATHER = {
         };
     },
 
-    // Multi-Constituent Harmonic Tide Engine referenced to Australian LAT (Lowest Astronomical Tide / Chart Datum)
-    // Synthesizes Z0 (Mean Sea Level above LAT) + M2 + S2 + N2 (semi-diurnal lunar/solar) + K1 + O1 (diurnal inequality)
-    // Produces realistic positive LAT heights (never symmetric +X / -X) with distinct Higher/Lower Highs and Lows
+    // Doodson / Schureman Astronomical Harmonic Tide Engine referenced to Australian LAT (Lowest Astronomical Tide / Chart Datum)
+    // Computes real-time Greenwich equilibrium arguments (s, h, p, N) + 18.61-year lunar nodal factors (f, u) across
+    // M2, S2, N2, K2, K1, and O1 constituents plus secondary-port estuarine/lagoon hydraulic lag (lagHours)
     getTideData(lat, lon, date = new Date()) {
         const safeLat = Number.isFinite(Number(lat)) ? Number(lat) : -33.855;
         const safeLon = Number.isFinite(Number(lon)) ? Number(lon) : 151.225;
-        const moon = this.getMoonPhase(date);
         const { station, distanceKm } = this.findNearestTideStation(safeLat, safeLon);
 
-        // Fine local estuarine propagation lag (up to ±0.45 hours for upstream estuary reaches)
-        const dLat = safeLat - station.lat;
-        const dLon = safeLon - station.lon;
-        const localEstuaryLagHours = ((Math.sin(dLat * 18) + Math.cos(dLon * 18)) * 0.22);
-        const tau0 = station.phaseOffset + localEstuaryLagHours;
+        const rad = Math.PI / 180.0;
+        const tzStd = station.tzStd !== undefined ? station.tzStd : 10.0;
+        const lagMs = (station.lagHours || 0) * 3600000.0;
 
-        // Reference astronomical epoch: 2026-01-01T00:00:00Z
-        const baseEpochMs = Date.UTC(2026, 0, 1, 0, 0, 0);
-
-        // Harmonic angular speeds (radians per solar hour)
-        const W_M2 = (2 * Math.PI) / 12.4206012; // Principal lunar semi-diurnal (12h 25.2m)
-        const W_S2 = (2 * Math.PI) / 12.0000000; // Principal solar semi-diurnal (12h 00.0m)
-        const W_N2 = (2 * Math.PI) / 12.6583482; // Larger lunar elliptic semi-diurnal (perigee/apogee)
-        const W_K1 = (2 * Math.PI) / 23.9344696; // Lunisolar diurnal (creates Higher/Lower High & Low inequality)
-        const W_O1 = (2 * Math.PI) / 25.8193417; // Principal lunar diurnal
-
-        // Phase alignment with real lunar synodic age so Spring Tides align with New/Full Moon
-        const synodicPhaseRad = moon.phase * 4 * Math.PI;
+        // Convert published standard-time phase lags g (degrees) to Greenwich phase lags G (degrees)
+        const GM2 = station.gM2 - tzStd * 28.9841042;
+        const GS2 = station.gS2 - tzStd * 30.0000000;
+        const GN2 = station.gN2 - tzStd * 28.4397295;
+        const GK1 = station.gK1 - tzStd * 15.0410686;
+        const GO1 = station.gO1 - tzStd * 13.9430356;
 
         const computeHeightAtMs = (timeMs) => {
-            const tHours = (timeMs - baseEpochMs) / (1000 * 60 * 60);
-            const thetaM2 = W_M2 * (tHours + tau0);
-            const thetaS2 = thetaM2 - synodicPhaseRad - 0.32;
-            const thetaN2 = W_N2 * (tHours + tau0 * 1.12) + 0.78;
-            const thetaK1 = W_K1 * (tHours + tau0 * 0.65) + 0.45;
-            const thetaO1 = W_O1 * (tHours + tau0 * 0.52) - 0.62;
+            const tMs = timeMs - lagMs;
+            const jd = tMs / 86400000.0 + 2440587.5;
+            const T = (jd - 2451545.0) / 36525.0; // Julian centuries from J2000.0
+            let tUtc = (tMs % 86400000) / 3600000.0;
+            if (tUtc < 0) tUtc += 24.0;
+
+            // Meeus / Doodson mean orbital longitudes (degrees)
+            const s = (218.3164591 + 481267.88134236 * T) % 360;
+            const h = (280.4664500 + 36000.76982779 * T) % 360;
+            const p = (83.35324312 + 4069.01371110 * T) % 360;
+            const N = (125.04455501 - 1934.13618490 * T) % 360;
+            const Nrad = N * rad;
+
+            // Schureman 18.61-year lunar nodal modulation factors (f) and phase corrections (u, degrees)
+            const fM2 = 1.0 - 0.0373 * Math.cos(Nrad);
+            const uM2 = -2.14 * Math.sin(Nrad);
+            const fK1 = 1.006 + 0.115 * Math.cos(Nrad) - 0.0088 * Math.cos(2 * Nrad);
+            const uK1 = -8.86 * Math.sin(Nrad) + 0.68 * Math.sin(2 * Nrad);
+            const fO1 = 1.009 + 0.187 * Math.cos(Nrad) - 0.015 * Math.cos(2 * Nrad);
+            const uO1 = 10.80 * Math.sin(Nrad) - 1.34 * Math.sin(2 * Nrad);
+
+            const argM2 = (30.0 * tUtc + 2 * h - 2 * s + uM2 - GM2) * rad;
+            const argS2 = (30.0 * tUtc - GS2) * rad;
+            const argN2 = (30.0 * tUtc + 2 * h - 3 * s + p + uM2 - GN2) * rad;
+            const argK2 = (30.0 * tUtc + 2 * h - GS2) * rad;
+            const argK1 = (15.0 * tUtc + h + 90.0 + uK1 - GK1) * rad;
+            const argO1 = (15.0 * tUtc + h - 2 * s - 90.0 + uO1 - GO1) * rad;
 
             const rawHeight = station.z0
-                + station.m2 * Math.cos(thetaM2)
-                + station.s2 * Math.cos(thetaS2)
-                + station.n2 * Math.cos(thetaN2)
-                + station.k1 * Math.cos(thetaK1)
-                + station.o1 * Math.cos(thetaO1);
+                + fM2 * station.m2 * Math.cos(argM2)
+                + station.s2 * Math.cos(argS2)
+                + fM2 * station.n2 * Math.cos(argN2)
+                + 0.27 * station.s2 * Math.cos(argK2)
+                + fK1 * station.k1 * Math.cos(argK1)
+                + fO1 * station.o1 * Math.cos(argO1);
 
-            // Clamp to realistic LAT Chart Datum floor (rare spring low tides can dip near 0.05m above LAT)
-            return Math.max(0.05, rawHeight);
+            return Math.max(0.03, rawHeight);
         };
 
         const nowMs = date.getTime();
         const curHVal = computeHeightAtMs(nowMs);
         const currentHeight = curHVal.toFixed(2);
 
-        // Scan the next 30 hours in 5-minute steps to detect exact derivative sign changes (High & Low extrema)
+        // Scan up to 54 hours in 5-minute steps so both semi-diurnal and diurnal ports (e.g. Fremantle) return 4 extrema
         const stepMs = 5 * 60 * 1000;
-        const maxSteps = Math.ceil((30 * 60) / 5);
+        const maxSteps = Math.ceil((54 * 60) / 5);
         const nextEvents = [];
 
         for (let step = 1; step < maxSteps && nextEvents.length < 4; step++) {
@@ -1589,16 +1673,33 @@ const WEATHER = {
                 const deltaStep = Math.abs(denom) > 1e-7 ? 0.5 * (hPrev - hNext) / denom : 0;
                 const peakTimeMs = tCurr + Math.max(-0.5, Math.min(0.5, deltaStep)) * stepMs;
                 const peakHeight = computeHeightAtMs(peakTimeMs);
+                const evtType = isLocalMax ? 'High' : 'Low';
 
-                // Prevent duplicate detections within 2 hours of each other
                 const lastEvt = nextEvents[nextEvents.length - 1];
-                if (!lastEvt || (peakTimeMs - lastEvt.time.getTime()) > 2 * 60 * 60 * 1000) {
+                if (!lastEvt) {
                     nextEvents.push({
-                        type: isLocalMax ? 'High' : 'Low',
+                        type: evtType,
                         time: new Date(peakTimeMs),
                         height: peakHeight.toFixed(2),
                         rawHeight: Number(peakHeight.toFixed(2))
                     });
+                } else if (lastEvt.type !== evtType && (peakTimeMs - lastEvt.time.getTime()) > 95 * 60 * 1000) {
+                    nextEvents.push({
+                        type: evtType,
+                        time: new Date(peakTimeMs),
+                        height: peakHeight.toFixed(2),
+                        rawHeight: Number(peakHeight.toFixed(2))
+                    });
+                } else if (lastEvt.type === evtType) {
+                    // On mixed-tide stands, retain the more pronounced extremum
+                    const isMoreExtreme = evtType === 'High'
+                        ? (peakHeight > lastEvt.rawHeight)
+                        : (peakHeight < lastEvt.rawHeight);
+                    if (isMoreExtreme) {
+                        lastEvt.time = new Date(peakTimeMs);
+                        lastEvt.height = peakHeight.toFixed(2);
+                        lastEvt.rawHeight = Number(peakHeight.toFixed(2));
+                    }
                 }
             }
         }
