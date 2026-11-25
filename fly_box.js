@@ -348,7 +348,11 @@ const FlyBoxApp = {
         tempBracket: 'all'
     },
 
-    async init() {
+    _initialized: false,
+
+    async init(force = false) {
+        if (this._initialized && !force) return;
+        this._initialized = true;
         this.loadFliesFromStorage();
         this.renderFlyBoxUI(this.activeCategory || 'all');
         this.renderHatchGuideUI();
@@ -407,7 +411,11 @@ const FlyBoxApp = {
                 if (!f || !f.id) return false;
                 const fullPhoto = await window.DB.getFullPhoto(f.id, 'tackle');
                 if (fullPhoto && fullPhoto !== f.photo) {
+                    if (!f.thumbnail && f.photo && f.photo.startsWith('data:image')) {
+                        f.thumbnail = f.photo;
+                    }
                     f.photo = fullPhoto;
+                    f._photoSavedToIdb = true;
                     return true;
                 }
                 return false;
@@ -424,21 +432,39 @@ const FlyBoxApp = {
         try {
             // Keep virtualFlyBox_v1 summary map updated for Offline Pre-Flight Wizard
             const summaryMap = {};
-            this.flies.forEach(f => {
-                if (f && f.name) summaryMap[f.name] = typeof f.qty === 'number' ? f.qty : 3;
+            const storageFlies = this.flies.map(f => {
+                if (!f) return f;
+                if (f.name) summaryMap[f.name] = typeof f.qty === 'number' ? f.qty : 3;
+                // Offload full-res camera photos (>100KB) to IndexedDB tackle_photos so localStorage stays fast & within quota
+                if (f.photo && f.photo.length > 100000) {
+                    if (!f._photoSavedToIdb && window.DB && typeof window.DB.saveFullPhoto === 'function' && f.id) {
+                        f._photoSavedToIdb = true;
+                        window.DB.saveFullPhoto(f.id, f.photo, 'tackle').catch(() => { f._photoSavedToIdb = false; });
+                    }
+                    const copy = { ...f, photo: f.thumbnail || '' };
+                    delete copy._photoSavedToIdb;
+                    return copy;
+                }
+                if (f._photoSavedToIdb !== undefined) {
+                    const copy = { ...f };
+                    delete copy._photoSavedToIdb;
+                    return copy;
+                }
+                return f;
             });
             localStorage.setItem('virtualFlyBox_v1', JSON.stringify(summaryMap));
-            localStorage.setItem('user_fly_box', JSON.stringify(this.flies));
+            localStorage.setItem('user_fly_box', JSON.stringify(storageFlies));
         } catch (e) {
-            console.warn("[FlyBoxApp] localStorage quota notice, offloading oversized photos to IndexedDB:", e);
+            console.warn("[FlyBoxApp] localStorage quota notice, offloading photos to IndexedDB:", e);
             try {
-                // Offload oversized full-res fly photos to IndexedDB tackle_photos and store clean thumbnail in localStorage (never slice base64!)
                 const safeFlies = this.flies.map(f => {
                     if (f && f.photo && f.photo.length > 40000) {
                         if (window.DB && typeof window.DB.saveFullPhoto === 'function' && f.id) {
                             window.DB.saveFullPhoto(f.id, f.photo, 'tackle').catch(() => {});
                         }
-                        return { ...f, photo: f.thumbnail || '' };
+                        const copy = { ...f, photo: f.thumbnail || '' };
+                        delete copy._photoSavedToIdb;
+                        return copy;
                     }
                     return f;
                 });
@@ -564,6 +590,9 @@ const FlyBoxApp = {
                     }
                 } catch(e){}
             }
+            if (window.DB && typeof window.DB.deleteFullPhoto === 'function' && flyId) {
+                window.DB.deleteFullPhoto(flyId, 'tackle').catch(() => {});
+            }
             this.flies = this.flies.filter(f => f.id !== flyId);
             this.saveFliesToStorage();
             this.renderFlyBoxUI();
@@ -586,19 +615,33 @@ const FlyBoxApp = {
         if (!file || !this.pendingPhotoFlyId) return;
 
         try {
-            const dataUrl = await resizeFlyPhoto(file, 1200);
-            this.setFlyPhoto(this.pendingPhotoFlyId, dataUrl);
+            const fullDataUrl = await new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => resolve(e.target.result);
+                reader.onerror = reject;
+                reader.readAsDataURL(file);
+            });
+            const thumbDataUrl = (window.DB && typeof window.DB.generateMicroThumbnail === 'function')
+                ? await window.DB.generateMicroThumbnail(fullDataUrl, 600, 0.85)
+                : await resizeFlyPhoto(file, 600);
+            this.setFlyPhoto(this.pendingPhotoFlyId, fullDataUrl, thumbDataUrl);
         } catch (err) {
             console.error("Failed to process fly photo:", err);
             alert("Could not process photo. Please try another image.");
         }
     },
 
-    setFlyPhoto(flyId, dataUrl) {
+    setFlyPhoto(flyId, dataUrl, thumbUrl = null) {
         const fly = this.flies.find(f => f.id === flyId);
         if (!fly) return;
 
         fly.photo = dataUrl;
+        fly.thumbnail = thumbUrl || dataUrl;
+        fly._photoSavedToIdb = false;
+        if (window.DB && typeof window.DB.saveFullPhoto === 'function' && fly.id) {
+            fly._photoSavedToIdb = true;
+            window.DB.saveFullPhoto(fly.id, dataUrl, 'tackle').catch(() => { fly._photoSavedToIdb = false; });
+        }
         this.saveFliesToStorage();
         this.renderFlyBoxUI();
 
@@ -607,6 +650,7 @@ const FlyBoxApp = {
             const match = window.AppState.tackle.find(t => t.name.toLowerCase() === fly.name.toLowerCase() && t.type === 'fly');
             if (match) {
                 match.photo = dataUrl;
+                match.thumbnail = fly.thumbnail;
                 if (window.DB && typeof window.DB.updateTackle === 'function') {
                     window.DB.updateTackle(match).catch(e => console.warn("Tackle photo sync note:", e));
                 }
@@ -623,6 +667,11 @@ const FlyBoxApp = {
         if (!fly) return;
 
         delete fly.photo;
+        delete fly.thumbnail;
+        delete fly._photoSavedToIdb;
+        if (window.DB && typeof window.DB.deleteFullPhoto === 'function' && flyId) {
+            window.DB.deleteFullPhoto(flyId, 'tackle').catch(() => {});
+        }
         this.saveFliesToStorage();
         this.renderFlyBoxUI();
 
@@ -965,9 +1014,10 @@ const FlyBoxApp = {
                     ? `<span class="badge" style="background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.45); font-size: 10px; padding: 2px 6px; border-radius: 4px; margin-left: 4px;">⚠️ Low Stock (${qty})</span>`
                     : `<span class="badge" style="background: rgba(16, 185, 129, 0.14); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3); font-size: 10px; padding: 2px 6px; border-radius: 4px; margin-left: 4px;">📦 ${qty} in Box</span>`);
 
-            const photoEl = fly.photo ? `
+            const cardPhotoSrc = fly.thumbnail || fly.photo;
+            const photoEl = cardPhotoSrc ? `
                 <div style="position: relative; width: 56px; height: 56px; flex-shrink: 0; cursor: pointer;" onclick="window.previewFlyPhoto('${fly.id}')" title="Tap to inspect fly photo">
-                    <img src="${fly.photo}" alt="${fly.name}" class="fly-card-img" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1.5px solid var(--accent-teal); box-shadow: 0 2px 8px rgba(0, 210, 255, 0.25);">
+                    <img src="${cardPhotoSrc}" alt="${fly.name}" class="fly-card-img" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; border-radius: 8px; border: 1.5px solid var(--accent-teal); box-shadow: 0 2px 8px rgba(0, 210, 255, 0.25);">
                 </div>
             ` : `
                 <div style="position: relative; width: 52px; height: 52px; display: flex; align-items: center; justify-content: center; background: rgba(0, 210, 255, 0.05); border-radius: 8px; border: 1px dashed rgba(0, 210, 255, 0.25); flex-shrink: 0;">
@@ -2319,7 +2369,8 @@ window.__currentLightboxFlyId = null;
 
 window.previewFlyPhoto = function(flyId) {
     const fly = window.FlyBoxApp && window.FlyBoxApp.flies.find(f => f.id === flyId);
-    if (!fly || !fly.photo) return;
+    const initialSrc = fly && (fly.photo || fly.thumbnail);
+    if (!fly || !initialSrc) return;
 
     window.__currentLightboxFlyId = flyId;
     const modal = document.getElementById('modal-fly-photo-lightbox');
@@ -2328,7 +2379,17 @@ window.previewFlyPhoto = function(flyId) {
     const details = document.getElementById('fly-lightbox-details');
 
     if (title) title.textContent = `${fly.name}`;
-    if (img) img.src = fly.photo;
+    if (img) {
+        img.src = initialSrc;
+        if (window.DB && typeof window.DB.getFullPhoto === 'function') {
+            window.DB.getFullPhoto(flyId, 'tackle').then(fullPhoto => {
+                if (fullPhoto && window.__currentLightboxFlyId === flyId) {
+                    fly.photo = fullPhoto;
+                    img.src = fullPhoto;
+                }
+            }).catch(() => {});
+        }
+    }
     if (details) {
         const hooks = Array.isArray(fly.hookSizes) ? fly.hookSizes.join(', ') : (fly.hookSizes || 'Standard');
         details.innerHTML = `

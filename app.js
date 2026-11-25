@@ -120,7 +120,7 @@ window.toggleMapToolsDrawer = function(forceState) {
 };
 
 // Single Source of Truth for App Build Version & Default Key Config (Runtime Decoded to Bypass GitHub Secret Scanner)
-window.APP_VERSION = 'v101725';
+window.APP_VERSION = 'v101730';
 window.DEFAULT_GOOGLE_MAPS_KEY = typeof atob === 'function' ? atob('QUl6YVN5QjVBSjR6ajlJaHQ2Z19aTU1UVGNER1h5QUFHeUxmZHBJ') : '';
 window.DEFAULT_GEMINI_KEY = typeof atob === 'function' ? atob('QVEuQWI4Uk42SVZCODZWSk53bmV5bVJLeGZ3Y0twOEFiaERmemUtczYzZWdtWTlzVk83OFE=') : '';
 
@@ -567,61 +567,53 @@ window.setupInteractiveSolunarTimeline = function(containerEl, badgeEl, solunar,
         `;
     }).join('');
 
-    // Attach event listener helper calculating index from X position
-    function getHourIndexFromEvent(e) {
-        const rect = containerEl.getBoundingClientRect();
-        let clientX = e.clientX;
-        if (e.touches && e.touches.length > 0) {
-            clientX = e.touches[0].clientX;
-        } else if (e.changedTouches && e.changedTouches.length > 0) {
-            clientX = e.changedTouches[0].clientX;
-        }
-        if (clientX === undefined) return -1;
-        const x = clientX - rect.left;
-        const pct = Math.max(0, Math.min(0.999, x / rect.width));
-        return Math.floor(pct * timeline.length);
-    }
+    // Store current render context & bind delegated timeline listeners once (prevents listener stacking)
+    containerEl._solunarCtx = { timeline, inspectHour };
 
-    // Direct per-bar interaction
-    const barEls = containerEl.querySelectorAll('.solunar-hour-bar');
-    barEls.forEach((bar, idx) => {
-        bar.addEventListener('click', (e) => {
-            e.stopPropagation();
-            inspectHour(idx);
-        });
-        bar.addEventListener('mouseenter', () => inspectHour(idx));
-        bar.addEventListener('pointerdown', (e) => {
-            inspectHour(idx);
-        });
-    });
+    if (!containerEl._solunarBound) {
+        containerEl._solunarBound = true;
 
-    // Container-level touch scrubbing & click handling
-    containerEl.addEventListener('click', function(e) {
-        const idx = getHourIndexFromEvent(e);
-        if (idx >= 0) inspectHour(idx);
-    });
+        const getHourIndexFromEvent = (e) => {
+            const ctx = containerEl._solunarCtx;
+            if (!ctx || !ctx.timeline || !ctx.timeline.length) return -1;
+            if (e.type === 'click' || e.type === 'pointerdown') {
+                const bar = e.target && e.target.closest ? e.target.closest('.solunar-hour-bar') : null;
+                if (bar && bar.parentNode === containerEl) {
+                    const barIdx = Array.prototype.indexOf.call(containerEl.children, bar);
+                    if (barIdx >= 0 && barIdx < ctx.timeline.length) return barIdx;
+                }
+            }
+            const rect = containerEl.getBoundingClientRect();
+            if (!rect.width) return -1;
+            let clientX = e.clientX;
+            if (e.touches && e.touches.length > 0) {
+                clientX = e.touches[0].clientX;
+            } else if (e.changedTouches && e.changedTouches.length > 0) {
+                clientX = e.changedTouches[0].clientX;
+            }
+            if (clientX === undefined) return -1;
+            const x = clientX - rect.left;
+            const pct = Math.max(0, Math.min(0.999, x / rect.width));
+            return Math.floor(pct * ctx.timeline.length);
+        };
 
-    containerEl.addEventListener('pointermove', function(e) {
-        if (e.buttons > 0 || e.pointerType === 'mouse') {
+        const dispatchInspect = (e) => {
+            const ctx = containerEl._solunarCtx;
+            if (!ctx || typeof ctx.inspectHour !== 'function') return;
             const idx = getHourIndexFromEvent(e);
-            if (idx >= 0) inspectHour(idx);
-        }
-    });
+            if (idx >= 0) ctx.inspectHour(idx);
+        };
 
-    containerEl.addEventListener('pointerdown', function(e) {
-        const idx = getHourIndexFromEvent(e);
-        if (idx >= 0) inspectHour(idx);
-    });
-
-    containerEl.addEventListener('touchstart', function(e) {
-        const idx = getHourIndexFromEvent(e);
-        if (idx >= 0) inspectHour(idx);
-    }, { passive: true });
-
-    containerEl.addEventListener('touchmove', function(e) {
-        const idx = getHourIndexFromEvent(e);
-        if (idx >= 0) inspectHour(idx);
-    }, { passive: true });
+        containerEl.addEventListener('click', dispatchInspect);
+        containerEl.addEventListener('pointerdown', dispatchInspect);
+        containerEl.addEventListener('pointermove', (e) => {
+            if (e.buttons > 0 || e.pointerType === 'mouse') {
+                dispatchInspect(e);
+            }
+        });
+        containerEl.addEventListener('touchstart', dispatchInspect, { passive: true });
+        containerEl.addEventListener('touchmove', dispatchInspect, { passive: true });
+    }
 
     // Initialize: inspect current hour if today, or peak hour if future day
     let initialHourIdx = 12;
@@ -880,7 +872,8 @@ window.initMainApp = async function() {
 
         const allNavItems = document.querySelectorAll('.nav-item, .mobile-nav-item, [data-tab]');
         allNavItems.forEach(item => {
-            item.addEventListener('click', (e) => {
+            if (item.hasAttribute('onclick')) return;
+            item.addEventListener('click', () => {
                 const tabId = item.getAttribute('data-tab');
                 if (tabId) {
                     window.switchTab(tabId);
@@ -2489,9 +2482,10 @@ window.initMainApp = async function() {
 
         const nicknameBadge = item.nickname ? `<div style="margin-top: 6px;"><span class="badge" style="background: rgba(0, 210, 255, 0.12); color: var(--accent-teal); border: 1px solid rgba(0, 210, 255, 0.25); font-size: 11px; padding: 2px 8px; border-radius: 4px;">🏷️ ${item.nickname}</span></div>` : '';
 
-        const photoThumbnail = item.photo ? `
+        const tackleThumbSrc = item.thumbnail || item.photo;
+        const photoThumbnail = tackleThumbSrc ? `
             <div style="width: 50px; height: 50px; flex-shrink: 0; border-radius: 8px; overflow: hidden; border: 1.5px solid var(--accent-teal); cursor: pointer; margin-right: 12px; box-shadow: 0 2px 6px rgba(0, 210, 255, 0.25);" onclick="window.previewTacklePhoto('${item.id}')" title="Tap to view full photo">
-                <img src="${item.photo}" alt="${item.name}" style="width: 100%; height: 100%; object-fit: cover; display: block;">
+                <img src="${tackleThumbSrc}" alt="${item.name}" loading="lazy" decoding="async" style="width: 100%; height: 100%; object-fit: cover; display: block;">
             </div>
         ` : '';
 
@@ -3380,7 +3374,6 @@ window.initMainApp = async function() {
             if (window.AppMap && window.AppMap.renderCatchSpots) {
                 window.AppMap.renderCatchSpots(AppState.catches);
             }
-            if (window.updateCatchAnalytics) window.updateCatchAnalytics();
             triggerBackgroundEnvironmentalFetch();
             saveBackupData();
         } catch (error) {
@@ -3395,7 +3388,7 @@ window.initMainApp = async function() {
     window.renderDashboardRecent = renderDashboardRecent;
     window.renderCatches = renderCatches;
 
-    function getFishPhoto(item) {
+    function getFishPhoto(item, preferThumb = false) {
         if (item && item.isDraft) {
             return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(`
                 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="250" viewBox="0 0 400 250">
@@ -3414,8 +3407,14 @@ window.initMainApp = async function() {
                 </svg>
             `);
         }
+        if (item && preferThumb && item.thumbnail && item.thumbnail.length > 20) {
+            return item.thumbnail;
+        }
         if (item && item.photo && item.photo.length > 20) {
             return item.photo;
+        }
+        if (item && item.thumbnail && item.thumbnail.length > 20) {
+            return item.thumbnail;
         }
         if (item && item.isNoCatchTrip) {
             return 'data:image/svg+xml;charset=UTF-8,' + encodeURIComponent(`
@@ -3483,7 +3482,7 @@ window.initMainApp = async function() {
                 : (isRecon ? 'card glass catch-card recon-session expanded' : 'card glass catch-card expanded');
             card.style.cursor = 'pointer';
             
-            const photoSrc = getFishPhoto(item);
+            const photoSrc = getFishPhoto(item, true);
             let dateStr = item.date || '';
             if (item.date) {
                 try {
@@ -3680,7 +3679,7 @@ window.initMainApp = async function() {
                 ? 'card glass catch-card draft-catch-card expanded' 
                 : (isRecon ? 'card glass catch-card recon-session expanded' : 'card glass catch-card expanded');
             
-            const photoSrc = getFishPhoto(item);
+            const photoSrc = getFishPhoto(item, true);
             const locationText = item.lat && item.lng ? `Lat: ${item.lat.toFixed(4)}, Lng: ${item.lng.toFixed(4)}` : 'No location tagged';
 
             const { rod: displayRod, reel: displayReel, flyline: displayLine, fly: displayFly, combo: displayCombo } = resolveCatchTackle(item);
@@ -3900,10 +3899,10 @@ window.initMainApp = async function() {
             return;
         }
 
-        allCatches.forEach(c => {
+        catchesGalleryEl.innerHTML = allCatches.map(c => {
             const isDraft = !!c.isDraft;
             const isRecon = !isDraft && !!c.isNoCatchTrip;
-            const photoSrc = getFishPhoto(c);
+            const photoSrc = getFishPhoto(c, true);
             const dateFormatted = formatDateSafe(c.date);
             const sizeStr = isDraft ? '⚡ Quick Stream Pin' : (isRecon ? 'River Recon (0 Fish)' : (c.length ? `${c.length} cm` : (c.weight ? `${c.weight} kg` : 'Logged Catch')));
             const titleStr = isDraft ? 'Quick-Drop Catch Pin' : (isRecon ? (c.sessionOutcome || 'River Recon Session') : c.species);
@@ -3916,9 +3915,9 @@ window.initMainApp = async function() {
             const safeId = String(c.id).replace(/'/g, "\\'");
             const trophyBtn = (isRecon || isDraft) ? '' : `<button class="btn btn-glass btn-sm" onclick="event.stopPropagation(); window.openTrophyCardModal('${safeId}')" style="position: absolute; top: 10px; right: 10px; font-size: 10.5px; padding: 3px 8px; color: var(--accent-gold); border-color: rgba(245, 158, 11, 0.5); background: rgba(5, 10, 24, 0.75); backdrop-filter: blur(4px);">🏆 Trophy Card</button>`;
 
-            catchesGalleryEl.insertAdjacentHTML('beforeend', `
+            return `
                 <div class="card glass shadow-lg photo-gallery-item" style="padding: 0; overflow: hidden; border-radius: 12px; position: relative; cursor: pointer; ${isDraft ? 'border: 2px dashed #f59e0b;' : (isRecon ? 'border: 1px solid rgba(245,158,11,0.4);' : '')}" onclick="window.editCatchUI('${safeId}')">
-                    <img src="${photoSrc}" alt="${titleStr}" style="width: 100%; height: 210px; object-fit: cover; display: block;">
+                    <img src="${photoSrc}" alt="${titleStr}" loading="lazy" decoding="async" style="width: 100%; height: 210px; object-fit: cover; display: block;">
                     ${trophyBtn}
                     <div style="padding: 12px; background: rgba(15, 23, 42, 0.95);">
                         <div style="display: flex; justify-content: space-between; align-items: center;">
@@ -3933,8 +3932,8 @@ window.initMainApp = async function() {
                         </div>
                     </div>
                 </div>
-            `);
-        });
+            `;
+        }).join('');
     }
 
     // Stats calculations & Dashboard Intelligence
@@ -5785,6 +5784,9 @@ window.initMainApp = async function() {
         },
 
         startWhistle() {
+            if (this.whistleInterval || this.whistleCtx) {
+                this.stopWhistle();
+            }
             try {
                 const AudioCtx = window.AudioContext || window.webkitAudioContext;
                 if (!AudioCtx) {
@@ -5995,7 +5997,7 @@ window.initMainApp = async function() {
                     fullPhoto = await window.DB.getFullPhoto(catchItem.id, 'catch');
                 } catch(e){}
             }
-            const photoSrc = fullPhoto || ((typeof getFishPhoto === 'function') ? getFishPhoto(catchItem) : (catchItem.photo || './images/fly_rod_default.png'));
+            const photoSrc = fullPhoto || ((typeof getFishPhoto === 'function') ? getFishPhoto(catchItem, false) : (catchItem.photo || 'images/dpi_illustrations/rainbow_trout.jpg'));
             
             let photoX, photoY, photoW, photoH;
             if (isPortrait) {
@@ -6360,10 +6362,7 @@ window.initMainApp = async function() {
         // Populate predictive datalist suggestions
         const datalist = document.getElementById('species-suggestions');
         if (datalist) {
-            datalist.innerHTML = '';
-            sortedSpecies.forEach(speciesName => {
-                datalist.insertAdjacentHTML('beforeend', `<option value="${speciesName}">`);
-            });
+            datalist.innerHTML = sortedSpecies.map(speciesName => `<option value="${String(speciesName).replace(/"/g, '&quot;')}">`).join('');
         }
 
         window.__currentRegStatusFilter = 'ALL';
@@ -10120,17 +10119,19 @@ window.initMainApp = async function() {
         const curTimeWin = getTimeWindowInfo(curHr);
         const curSeason = getSouthernHemisphereSeason(now.getMonth());
 
-        // Live conditions from AppState.weather / stream gauge / GPS
-        const curLat = (AppState && AppState.coords) ? parseFloat(AppState.coords.lat) : NaN;
-        const curLon = (AppState && AppState.coords) ? parseFloat(AppState.coords.lon) : NaN;
-        const curPressure = (AppState && AppState.weather && AppState.weather.pressure) ? parseFloat(AppState.weather.pressure) : NaN;
+        // Live conditions from AppState.weatherData / stream gauge / userCoords
+        const activeCoords = (AppState && AppState.userCoords) || (AppState && AppState.coords) || window.currentWeatherLocation || null;
+        const curLat = activeCoords && activeCoords.lat != null ? parseFloat(activeCoords.lat) : NaN;
+        const curLon = activeCoords && (activeCoords.lng != null || activeCoords.lon != null) ? parseFloat(activeCoords.lng ?? activeCoords.lon) : NaN;
+        const curWeather = (AppState && AppState.weatherData && AppState.weatherData.current) || (AppState && AppState.weather) || null;
+        const curPressure = curWeather && curWeather.pressure != null ? parseFloat(curWeather.pressure) : NaN;
         const curPressureZone = getPressureZoneInfo(curPressure);
 
         let curWaterTemp = NaN;
         if (window._lastNearestStreamGauge && window._lastNearestStreamGauge.waterTemp != null) {
             curWaterTemp = parseFloat(window._lastNearestStreamGauge.waterTemp);
-        } else if (AppState && AppState.weather && AppState.weather.temp != null && window.WEATHER && typeof window.WEATHER.estimateWaterTempFromAir === 'function') {
-            curWaterTemp = window.WEATHER.estimateWaterTempFromAir(parseFloat(AppState.weather.temp), now, !isNaN(curLat) ? curLat : -36.4);
+        } else if (curWeather && curWeather.temp != null && window.WEATHER && typeof window.WEATHER.estimateWaterTempFromAir === 'function') {
+            curWaterTemp = window.WEATHER.estimateWaterTempFromAir(parseFloat(curWeather.temp), now, !isNaN(curLat) ? curLat : -36.4);
         }
 
         const patternMap = {};
@@ -10141,6 +10142,11 @@ window.initMainApp = async function() {
             if (!flyName) return;
 
             // Optional keyword or water filter from Fly Box recommender
+            if (options.waterType && options.waterType !== 'all') {
+                const reqType = String(options.waterType).toLowerCase();
+                const cType = String(c.waterType || 'freshwater').toLowerCase();
+                if (!cType.includes(reqType) && !reqType.includes(cType)) return;
+            }
             if (options.waterFilter && options.waterFilter !== 'all') {
                 const cWater = (c.locationName || c.river || c.waterbody || '').trim().toLowerCase();
                 if (!cWater.includes(options.waterFilter.toLowerCase())) return;
@@ -10155,8 +10161,9 @@ window.initMainApp = async function() {
             const reasons = [];
 
             // 1. River / GPS Proximity Match (+35 pts within 25km)
-            if (!isNaN(curLat) && !isNaN(curLon) && c.lat != null && c.lon != null && typeof getDistanceFromLatLonInKm === 'function') {
-                const distKm = getDistanceFromLatLonInKm(curLat, curLon, parseFloat(c.lat), parseFloat(c.lon));
+            const catchLng = c.lng ?? c.lon;
+            if (!isNaN(curLat) && !isNaN(curLon) && c.lat != null && catchLng != null && typeof calcDistanceKm === 'function') {
+                const distKm = calcDistanceKm(curLat, curLon, parseFloat(c.lat), parseFloat(catchLng));
                 if (!isNaN(distKm) && distKm <= 25) {
                     matchScore += 35;
                     const locLabel = (c.locationName || c.river || 'Nearby Water').split(',')[0].trim();
@@ -10239,9 +10246,11 @@ window.initMainApp = async function() {
             }
             reasons.forEach(r => entry.reasonsSet.add(r));
 
-            const tk = typeof resolveCatchTackle === 'function' ? resolveCatchTackle(c) : { comboName: c.comboName || '', rodName: c.rod || '' };
-            if (tk.comboName) entry.combos[tk.comboName] = (entry.combos[tk.comboName] || 0) + 1;
-            if (tk.rodName) entry.rods[tk.rodName] = (entry.rods[tk.rodName] || 0) + 1;
+            const tk = typeof resolveCatchTackle === 'function' ? resolveCatchTackle(c) : { combo: c.comboName || '', rod: c.rod || '' };
+            const comboStr = tk.combo || tk.comboName || c.comboName || '';
+            const rodStr = tk.rod || tk.rodName || c.rod || '';
+            if (comboStr) entry.combos[comboStr] = (entry.combos[comboStr] || 0) + 1;
+            if (rodStr) entry.rods[rodStr] = (entry.rods[rodStr] || 0) + 1;
 
             const wName = (c.locationName || c.river || '').split(',')[0].trim();
             if (wName) entry.waters[wName] = (entry.waters[wName] || 0) + 1;
@@ -10613,18 +10622,23 @@ window.initMainApp = async function() {
                     const fly = (c.fly || 'Standard Fly').trim();
                     const tk = typeof resolveCatchTackle === 'function'
                         ? resolveCatchTackle(c)
-                        : { comboName: c.comboName || '', rodName: c.rod || '', lineName: c.line || '', leaderSetup: c.leader || '' };
+                        : { combo: c.comboName || '', rod: c.rod || '', flyline: c.flyline || c.line || '', leader: c.leader || '' };
 
-                    const rigLabel = tk.comboName
-                        ? `🎣 ${tk.comboName}`
-                        : (tk.rodName ? `🥢 ${tk.rodName}${tk.lineName ? ' + ' + tk.lineName : ''}` : '🎣 Unassigned / Standard Rig');
+                    const comboStr = tk.combo || tk.comboName || c.comboName || '';
+                    const rodStr = tk.rod || tk.rodName || c.rod || '';
+                    const lineStr = tk.flyline || tk.lineName || c.flyline || c.line || '';
+                    const leaderStr = tk.leader || tk.leaderSetup || c.leader || '';
+
+                    const rigLabel = comboStr
+                        ? `🎣 ${comboStr}`
+                        : (rodStr ? `🥢 ${rodStr}${lineStr ? ' + ' + lineStr : ''}` : '🎣 Unassigned / Standard Rig');
 
                     if (!rigMap[rigLabel]) {
                         rigMap[rigLabel] = {
                             label: rigLabel,
-                            rod: tk.rodName || '--',
-                            line: tk.lineName || '--',
-                            leader: tk.leaderSetup || '--',
+                            rod: rodStr || '--',
+                            line: lineStr || '--',
+                            leader: leaderStr || '--',
                             count: 0,
                             totalLen: 0,
                             lenCount: 0,
@@ -11760,7 +11774,7 @@ Respond ONLY in valid JSON format:
             'images/dpi_illustrations/spanish_mackerel.jpg',
             'images/dpi_illustrations/striped_trumpeter.jpg',
             'images/dpi_illustrations/tailor.jpg',
-            'images/tarwhine.jpg',
+            'images/dpi_illustrations/tarwhine.jpg',
             'images/dpi_illustrations/tilapia.jpg',
             'images/dpi_illustrations/trout_cod.jpg',
             'images/dpi_illustrations/yellowfin_bream.jpg',
@@ -11982,7 +11996,7 @@ Respond ONLY in valid JSON format:
             solunarSummary: 'Major & Minor Windows Cached',
             stockedFliesCount: 0,
             topRecommendedFly: 'Royal Wulff #14',
-            speciesCount: (window.FISH_DB && Array.isArray(window.FISH_DB)) ? window.FISH_DB.length : 545,
+            speciesCount: (window.FISH_DATABASE && Array.isArray(window.FISH_DATABASE)) ? window.FISH_DATABASE.length : 545,
             timestamp: new Date().toISOString()
         };
 
@@ -12000,8 +12014,15 @@ Respond ONLY in valid JSON format:
                     timestamp: Date.now()
                 };
                 try {
+                    localStorage.setItem('carCoords', JSON.stringify({ lat: target.lat, lng: target.lng, timestamp: carAnchor.timestamp }));
                     localStorage.setItem('fly_car_location', JSON.stringify(carAnchor));
                     localStorage.setItem('returnCarWaypoint_v1', JSON.stringify(carAnchor));
+                    if (window.AppMap && typeof window.AppMap.setCarLocation === 'function') {
+                        window.AppMap.setCarLocation(target.lat, target.lng);
+                    }
+                    if (typeof window.updateDashboardHudCard === 'function') {
+                        window.updateDashboardHudCard();
+                    }
                 } catch (e) {}
                 packet.carPinned = true;
             }
@@ -12063,8 +12084,9 @@ Respond ONLY in valid JSON format:
                     const forecast = await window.WEATHER.fetchForecast(target.lat, target.lng);
                     if (forecast) {
                         const cur = forecast.current || {};
-                        const press = cur.surface_pressure || cur.pressure_msl || 1016;
-                        const airTemp = cur.temperature_2m !== undefined ? `${Math.round(cur.temperature_2m)}°C` : '';
+                        const press = cur.pressure ?? cur.surface_pressure ?? cur.pressure_msl ?? 1016;
+                        const rawAir = cur.temp ?? cur.temperature_2m;
+                        const airTemp = rawAir !== undefined && rawAir !== null ? `${Math.round(rawAir)}°C` : '';
                         packet.barometerText = `${Math.round(press)} hPa ${airTemp ? '• Air ' + airTemp : ''}`;
                         localStorage.setItem('offlineCachedForecast_v1', JSON.stringify({ forecast, savedAt: Date.now(), target }));
                     }
@@ -12080,9 +12102,14 @@ Respond ONLY in valid JSON format:
             updatePreFlightProgress(90, 'Step 5/6: Stocking active hatch pack into Virtual Fly Box...');
             try {
                 if (window.FlyBoxApp) {
+                    const hatchRegionMap = { VIC: 'vic_high', NSW: 'nsw_snowy', TAS: 'tas_lakes' };
+                    const mappedRegion = hatchRegionMap[target.region] || 'all';
+                    if (window.FlyBoxApp.hatchFilters) {
+                        window.FlyBoxApp.hatchFilters.region = mappedRegion;
+                    }
                     const regionSelect = document.getElementById('hatch-filter-region');
-                    if (regionSelect && target.region) {
-                        regionSelect.value = target.region;
+                    if (regionSelect) {
+                        regionSelect.value = mappedRegion;
                     }
                     if (typeof window.FlyBoxApp.autoSyncCurrentRiverConditions === 'function') {
                         window.FlyBoxApp.autoSyncCurrentRiverConditions();
@@ -12093,8 +12120,10 @@ Respond ONLY in valid JSON format:
                 }
                 if (typeof window.computePersonalPatternIntelligence === 'function') {
                     const intel = window.computePersonalPatternIntelligence();
-                    if (intel && intel.topRanked && intel.topRanked.length > 0) {
-                        packet.topRecommendedFly = intel.topRanked[0].flyName;
+                    if (intel && intel.topFly && intel.topFly.name) {
+                        packet.topRecommendedFly = intel.topFly.name;
+                    } else if (intel && intel.topRanked && intel.topRanked.length > 0) {
+                        packet.topRecommendedFly = intel.topRanked[0].flyName || intel.topRanked[0].name;
                     }
                 }
                 const boxRaw = localStorage.getItem('virtualFlyBox_v1');

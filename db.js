@@ -161,7 +161,12 @@ const DB = {
         const storeName = type === 'tackle' ? 'tackle_photos' : 'catch_photos';
         try {
             const store = await getStore(storeName, 'readwrite');
-            store.delete(String(id));
+            await new Promise((resolve) => {
+                store.delete(String(id));
+                store.transaction.oncomplete = () => resolve();
+                store.transaction.onerror = () => resolve();
+                store.transaction.onabort = () => resolve();
+            });
         } catch(e){}
     },
 
@@ -193,24 +198,16 @@ const DB = {
                 request.onerror = () => reject(request.error);
             });
         });
-        // Hydrate full-resolution photos from tackle_photos store if an older record had its photo replaced by a thumbnail
-        try {
-            const photoStore = await getStore('tackle_photos', 'readonly');
-            const fullPhotos = await new Promise((resolve) => {
-                const req = photoStore.getAll();
-                req.onsuccess = () => resolve(req.result || []);
-                req.onerror = () => resolve([]);
-            });
-            if (fullPhotos.length > 0) {
-                const pMap = new Map(fullPhotos.map(p => [String(p.id), p.photo]));
-                items.forEach(t => {
-                    const fp = pMap.get(String(t.id));
-                    if (fp && (!t.photo || fp.length > t.photo.length)) {
-                        t.photo = fp;
-                    }
-                });
-            }
-        } catch (e) {}
+        // Only query tackle_photos for legacy items whose in-record photo was replaced by a thumbnail
+        const needsHydration = items.filter(t => t && t.id && (!t.photo || (t.thumbnail && t.photo.length <= t.thumbnail.length)));
+        if (needsHydration.length > 0) {
+            await Promise.all(needsHydration.map(async (t) => {
+                const fp = await this.getFullPhoto(t.id, 'tackle');
+                if (fp && (!t.photo || fp.length > t.photo.length)) {
+                    t.photo = fp;
+                }
+            }));
+        }
         return items;
     },
 
@@ -241,11 +238,19 @@ const DB = {
         });
     },
 
-    clearAllTackle() {
+    async clearAllTackle() {
+        try {
+            const photoStore = await getStore('tackle_photos', 'readwrite');
+            await new Promise((resolve) => {
+                photoStore.clear();
+                photoStore.transaction.oncomplete = () => resolve();
+                photoStore.transaction.onerror = () => resolve();
+            });
+        } catch(e){}
         return getStore('tackle', 'readwrite').then((store) => {
             return new Promise((resolve, reject) => {
                 const request = store.clear();
-                request.onsuccess = () => resolve();
+                store.transaction.oncomplete = () => resolve();
                 request.onerror = () => reject(request.error);
             });
         });
@@ -310,24 +315,16 @@ const DB = {
 
             const combined = Array.from(catchMap.values());
 
-            // Hydrate full-resolution camera photos from the dedicated catch_photos IndexedDB store
-            try {
-                const photoStore = await getStore('catch_photos', 'readonly');
-                const fullPhotos = await new Promise((resolve) => {
-                    const req = photoStore.getAll();
-                    req.onsuccess = () => resolve(req.result || []);
-                    req.onerror = () => resolve([]);
-                });
-                if (fullPhotos.length > 0) {
-                    const photoMap = new Map(fullPhotos.map(p => [String(p.id), p.photo]));
-                    combined.forEach(c => {
-                        const fp = photoMap.get(String(c.id));
-                        if (fp && (!c.photo || fp.length > c.photo.length)) {
-                            c.photo = fp;
-                        }
-                    });
-                }
-            } catch (pErr) {}
+            // Only query catch_photos for records whose in-store photo is missing or smaller than thumbnail (e.g. localStorage fallback)
+            const needsHydration = combined.filter(c => c && c.id && (c.hasFullPhoto || !c.photo || (c.thumbnail && c.photo.length <= c.thumbnail.length)) && (!c.photo || c.photo.length < 100000));
+            if (needsHydration.length > 0) {
+                await Promise.all(needsHydration.map(async (c) => {
+                    const fp = await this.getFullPhoto(c.id, 'catch');
+                    if (fp && (!c.photo || fp.length > c.photo.length)) {
+                        c.photo = fp;
+                    }
+                }));
+            }
 
             return combined;
         } catch(e) {
@@ -390,7 +387,9 @@ const DB = {
                 if (!isNaN(idNum)) {
                     store.delete(idNum);
                 }
-                setTimeout(resolve, 50);
+                store.transaction.oncomplete = () => resolve();
+                store.transaction.onerror = () => resolve();
+                store.transaction.onabort = () => resolve();
             });
         } catch(e) {
             return Promise.resolve();
@@ -402,9 +401,17 @@ const DB = {
         try { localStorage.setItem('demo_catches_cleared', 'true'); } catch(e){}
         try {
             const catchStore = await getStore('catches', 'readwrite');
-            catchStore.clear();
+            await new Promise((resolve) => {
+                catchStore.clear();
+                catchStore.transaction.oncomplete = () => resolve();
+                catchStore.transaction.onerror = () => resolve();
+            });
             const photoStore = await getStore('catch_photos', 'readwrite');
-            photoStore.clear();
+            await new Promise((resolve) => {
+                photoStore.clear();
+                photoStore.transaction.oncomplete = () => resolve();
+                photoStore.transaction.onerror = () => resolve();
+            });
         } catch(e){}
         return Promise.resolve();
     },

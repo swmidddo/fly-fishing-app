@@ -2012,7 +2012,8 @@ const AppMap = {
 
     // Pre-cache river map tiles + live stream gauge/weather snapshot before heading into the backcountry
     async preCacheMapArea(customPackOptions = null) {
-        if (!this.map) {
+        const hasExplicitCoords = !!(customPackOptions && Number.isFinite(customPackOptions.lat) && Number.isFinite(customPackOptions.lng));
+        if (!this.map && !hasExplicitCoords) {
             alert("Please wait for map to load first.");
             return;
         }
@@ -2026,16 +2027,18 @@ const AppMap = {
         let currentZoom = 13;
         let packName = '';
 
-        if (customPackOptions && Number.isFinite(customPackOptions.lat) && Number.isFinite(customPackOptions.lng)) {
+        if (hasExplicitCoords) {
             centerLat = customPackOptions.lat;
             centerLng = customPackOptions.lng;
             currentZoom = customPackOptions.zoom || 13;
             packName = customPackOptions.name || '';
-            if (this.isGoogleMaps) {
-                this.map.setCenter({ lat: centerLat, lng: centerLng });
-                this.map.setZoom(currentZoom);
-            } else {
-                this.map.setView([centerLat, centerLng], currentZoom);
+            if (this.map) {
+                if (this.isGoogleMaps) {
+                    this.map.setCenter({ lat: centerLat, lng: centerLng });
+                    this.map.setZoom(currentZoom);
+                } else {
+                    this.map.setView([centerLat, centerLng], currentZoom);
+                }
             }
         } else if (this.isGoogleMaps) {
             const c = this.map.getCenter();
@@ -2120,7 +2123,8 @@ const AppMap = {
                 const gauge = await window.WEATHER.fetchLiveStreamGauge(centerLat, centerLng);
                 if (gauge) {
                     const parts = [];
-                    if (gauge.flowMLD != null) parts.push(`🌊 ${gauge.flowMLD} ML/d`);
+                    const flowVal = gauge.flowMld ?? gauge.flowMLD ?? gauge.flow;
+                    if (flowVal != null) parts.push(`🌊 ${flowVal} ML/d`);
                     if (gauge.waterTemp != null) parts.push(`🌡️ ${gauge.waterTemp}°C`);
                     if (parts.length > 0) flowSnapshot = parts.join(' • ');
                 }
