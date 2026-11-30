@@ -1,3 +1,4 @@
+import os
 import urllib.request
 import json
 import ssl
@@ -7,7 +8,7 @@ ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 
-api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
 
 def haversine_km(lat1, lon1, lat2, lon2):
     if lat1 is None or lon1 is None or lat2 is None or lon2 is None:

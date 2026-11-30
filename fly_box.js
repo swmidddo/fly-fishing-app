@@ -1986,27 +1986,6 @@ window.analyzeHatchPhotoWithAI = async function(file) {
     try {
         const { base64, dataUrl } = await resizeHatchImage(file, 1200);
 
-        // Retrieve Gemini API Key
-        let geminiKey = localStorage.getItem('geminiApiKey') || localStorage.getItem('gemini_api_key') || window.DEFAULT_GEMINI_KEY;
-        if (!geminiKey) {
-            try {
-                const resp = await fetch('session_backup.json');
-                if (resp.ok) {
-                    const backup = await resp.json();
-                    if (backup && backup.settings && backup.settings.geminiApiKey) {
-                        geminiKey = backup.settings.geminiApiKey.trim();
-                        if (geminiKey) localStorage.setItem('geminiApiKey', geminiKey);
-                    }
-                }
-            } catch(e){}
-        }
-
-        if (!geminiKey) {
-            alert("Please add your Gemini API key in Settings (or connect your account) to use AI Match the Hatch.");
-            window.renderAIHatchOfflineFallback(dataUrl);
-            return;
-        }
-
         const prompt = `You are an expert aquatic entomologist and master fly fishing guide specializing in Australian (Snowy Mountains, Victoria High Country, Tasmania, Murrumbidgee, Eucumbene) and global trout/bass/fly fishing waters.
 Examine this photograph of an insect, aquatic nymph, riverbed larva, mayfly dun/spinner, caddis, midge, stonefly, beetle, grasshopper, mudeye, or baitfish.
 
@@ -2042,49 +2021,41 @@ Respond ONLY with valid JSON matching this exact format:
 
         const activeModel = localStorage.getItem('geminiActiveModel');
         const modelsToTry = [activeModel, 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest', 'gemini-pro-latest'].filter(Boolean);
-        const tried = new Set();
         let parsedResult = null;
 
-        for (const modelName of modelsToTry) {
-            if (tried.has(modelName)) continue;
-            tried.add(modelName);
-
-            try {
-                const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-                const res = await fetch(apiUrl, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        contents: [{
-                            parts: [
-                                { text: prompt },
-                                {
-                                    inline_data: {
-                                        mime_type: "image/jpeg",
-                                        data: base64
-                                    }
-                                }
-                            ]
-                        }],
-                        generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-                    })
-                });
-
-                if (res.ok) {
-                    const data = await res.json();
-                    const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                    if (text) {
-                        try {
-                            parsedResult = JSON.parse(text);
-                        } catch(e) {
-                            const jsonMatch = text.match(/\{[\s\S]*\}/);
-                            if (jsonMatch) parsedResult = JSON.parse(jsonMatch[0]);
+        if (typeof window.callGeminiAPI === 'function') {
+            const aiResp = await window.callGeminiAPI({
+                models: modelsToTry,
+                contents: [{
+                    parts: [
+                        { text: prompt },
+                        {
+                            inline_data: {
+                                mime_type: "image/jpeg",
+                                data: base64
+                            }
                         }
-                        if (parsedResult) break;
+                    ]
+                }],
+                generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+            });
+
+            if (aiResp && aiResp.configured === false) {
+                alert("Gemini AI is not configured yet. Add GEMINI_API_KEY in Vercel Environment Variables (or enter a personal key in Settings) to use AI Match the Hatch.");
+                window.renderAIHatchOfflineFallback(dataUrl);
+                return;
+            }
+
+            if (aiResp && aiResp.ok && aiResp.data) {
+                const text = aiResp.data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) {
+                    try {
+                        parsedResult = JSON.parse(text);
+                    } catch (e) {
+                        const jsonMatch = text.match(/\{[\s\S]*\}/);
+                        if (jsonMatch) parsedResult = JSON.parse(jsonMatch[0]);
                     }
                 }
-            } catch(mErr) {
-                console.warn(`Hatch AI model ${modelName} notice:`, mErr);
             }
         }
 

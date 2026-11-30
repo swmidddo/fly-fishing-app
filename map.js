@@ -645,9 +645,15 @@ const AppMap = {
                 return;
             }
             localStorage.removeItem('preferOfflineLeafletMap');
-            const key = (localStorage.getItem('googleMapsApiKey') || window.DEFAULT_GOOGLE_MAPS_KEY || '').trim();
+            let key = (typeof window.getEffectiveGoogleMapsKey === 'function')
+                ? window.getEffectiveGoogleMapsKey()
+                : (localStorage.getItem('googleMapsApiKey') || localStorage.getItem('serverGoogleMapsApiKey') || '').trim();
+            if (!key && typeof window.loadServerRuntimeConfig === 'function') {
+                const cfg = await window.loadServerRuntimeConfig();
+                if (cfg && cfg.googleMapsKey) key = cfg.googleMapsKey;
+            }
             if (!key) {
-                if (window.showSyncToast) window.showSyncToast("⚠️ No Google Maps API key configured in Settings", true);
+                if (window.showSyncToast) window.showSyncToast("⚠️ No Google Maps API key configured in Vercel or Settings", true);
                 return;
             }
             this.captureCurrentViewport();

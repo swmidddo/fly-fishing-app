@@ -1,6 +1,6 @@
 import urllib.request, json
 
-proxy_url = "http://localhost:8080/willyproxy?url=https%3A%2F%2Fapi.willyweather.com.au%2Fv2%2FMjlkNjAwNWVjMzA4MTFlOGEwZjMyY2%2Fsearch.json%3Fquery%3DNarrabri"
+proxy_url = "http://localhost:8080/willyproxy?url=https%3A%2F%2Fapi.willyweather.com.au%2Fv2%2F__SERVER_WILLY_KEY__%2Fsearch.json%3Fquery%3DNarrabri"
 print("Testing Proxy Endpoint:", proxy_url)
 
 try:

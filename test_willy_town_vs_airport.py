@@ -1,3 +1,4 @@
+import os
 import urllib.request
 import json
 import ssl
@@ -6,7 +7,7 @@ ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 
-api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
 
 # Test 1: Town location ID 4179 (Narrabri Town)
 url1 = f"https://api.willyweather.com.au/v2/{api_key}/locations/4179/weather.json?observational=true&forecasts=weather&days=1"

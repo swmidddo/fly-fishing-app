@@ -1,0 +1,11 @@
+# Environment & Local Secrets (Never commit API keys)
+.env
+.env.*
+!.env.example
+session_backup.json
+
+# Build / Archive Artifacts
+*.zip
+__pycache__/
+.vercel/
+node_modules/

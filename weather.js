@@ -25,7 +25,13 @@ const WEATHER_CODES = {
 };
 
 const WEATHER = {
-    DEFAULT_WILLY_KEY: 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2',
+    SERVER_WILLY_PLACEHOLDER: '__SERVER_WILLY_KEY__',
+
+    getWillyKeyOrPlaceholder() {
+        const custom = (typeof localStorage !== 'undefined' && localStorage.getItem('willyWeatherApiKey')) || '';
+        const trimmed = custom.trim();
+        return trimmed || this.SERVER_WILLY_PLACEHOLDER;
+    },
 
     BOM_RADARS: [
         { id: 'IDR553', name: 'Namoi / Narrabri Doppler Radar', lat: -30.3183, lng: 149.8265, state: 'NSW' },
@@ -407,18 +413,18 @@ const WEATHER = {
             } catch (e) {
                 console.warn("[WillyWeather Local Proxy] Fallback:", e);
             }
-        } else {
-            // Try Vercel & Netlify Serverless Proxy Route (/api/proxy?target=...)
-            try {
-                const vercelProxyUrl = `/api/proxy?target=${encodeURIComponent(targetUrl)}`;
-                const controller = new AbortController();
-                const timeoutId = setTimeout(() => controller.abort(), 4500);
-                const vRes = await fetch(vercelProxyUrl, { signal: controller.signal });
-                clearTimeout(timeoutId);
-                if (vRes.ok) return vRes;
-            } catch (e) {
-                console.warn("[Vercel Serverless Proxy] Fallback:", e);
-            }
+        }
+
+        // Try Vercel Serverless Proxy Route (/api/proxy?target=...) - injects server-side WILLYWEATHER_API_KEY
+        try {
+            const vercelProxyUrl = `/api/proxy?target=${encodeURIComponent(targetUrl)}`;
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 4500);
+            const vRes = await fetch(vercelProxyUrl, { signal: controller.signal });
+            clearTimeout(timeoutId);
+            if (vRes.ok) return vRes;
+        } catch (e) {
+            if (!isLocal) console.warn("[Vercel Serverless Proxy] Fallback:", e);
         }
 
         // Only attempt direct fetch if targetUrl is not api.willyweather.com.au (which blocks browser CORS)
@@ -588,7 +594,7 @@ const WEATHER = {
     },
 
     async fetchWillyWeather(lat, lon, forceRefresh = false) {
-        const apiKey = localStorage.getItem('willyWeatherApiKey') || this.DEFAULT_WILLY_KEY;
+        const apiKey = this.getWillyKeyOrPlaceholder();
         if (!apiKey) return null;
 
         try {
@@ -1035,7 +1041,7 @@ const WEATHER = {
 
         // 1. Try Direct WillyWeather Warning Endpoint via willyFetch if locationId is available
         try {
-            const apiKey = localStorage.getItem('willyWeatherApiKey') || 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2';
+            const apiKey = this.getWillyKeyOrPlaceholder();
             const locationId = (curData && curData.locationId) ? curData.locationId : null;
             if (locationId) {
                 const warnUrl = `https://api.willyweather.com.au/v2/${apiKey}/locations/${locationId}/warnings.json`;

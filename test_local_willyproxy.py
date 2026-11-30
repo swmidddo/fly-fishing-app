@@ -1,7 +1,7 @@
 import urllib.request
 import json
 
-url = "http://localhost:8080/willyproxy?url=https%3A%2F%2Fapi.willyweather.com.au%2Fv2%2FMjlkNjAwNWVjMzA4MTFlOGEwZjMyY2%2Flocations%2F4179%2Fweather.json%3Fobservational%3Dtrue%26forecasts%3Dweather%26days%3D1"
+url = "http://localhost:8080/willyproxy?url=https%3A%2F%2Fapi.willyweather.com.au%2Fv2%2F__SERVER_WILLY_KEY__%2Flocations%2F4179%2Fweather.json%3Fobservational%3Dtrue%26forecasts%3Dweather%26days%3D1"
 
 print("Testing Local WillyProxy:", url)
 try:

@@ -1,3 +1,4 @@
+import os
 import urllib.request, json, ssl
 
 ctx = ssl.create_default_context()
@@ -20,7 +21,7 @@ try:
         print("Extracted Suburb/City:", suburb)
 
         if suburb:
-            api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+            api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
             w_search = f"https://api.willyweather.com.au/v2/{api_key}/search.json?query={urllib.parse.quote(suburb)}"
             print("\nQuerying WillyWeather with suburb:", w_search)
             req2 = urllib.request.Request(w_search, headers={'User-Agent': 'Mozilla/5.0'})

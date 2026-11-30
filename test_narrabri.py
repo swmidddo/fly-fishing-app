@@ -1,10 +1,11 @@
+import os
 import urllib.request, json, ssl
 
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 
-api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
 
 # Search Narrabri Airport
 search_url = f"https://api.willyweather.com.au/v2/{api_key}/search.json?query=Narrabri"

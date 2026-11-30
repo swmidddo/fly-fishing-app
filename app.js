@@ -119,10 +119,165 @@ window.toggleMapToolsDrawer = function(forceState) {
     return nextState;
 };
 
-// Single Source of Truth for App Build Version & Default Key Config (Runtime Decoded to Bypass GitHub Secret Scanner)
-window.APP_VERSION = 'v101730';
-window.DEFAULT_GOOGLE_MAPS_KEY = typeof atob === 'function' ? atob('QUl6YVN5QjVBSjR6ajlJaHQ2Z19aTU1UVGNER1h5QUFHeUxmZHBJ') : '';
-window.DEFAULT_GEMINI_KEY = typeof atob === 'function' ? atob('QVEuQWI4Uk42SVZCODZWSk53bmV5bVJLeGZ3Y0twOEFiaERmemUtczYzZWdtWTlzVk83OFE=') : '';
+// Single Source of Truth for App Build Version & Secure Runtime Server Config (Zero Hardcoded Keys in Source)
+window.APP_VERSION = 'v101735';
+window.SERVER_CONFIG = {
+    loaded: false,
+    googleMapsKey: '',
+    hasServerGeminiKey: false,
+    hasServerWillyKey: false
+};
+
+let _serverConfigPromise = null;
+window.refreshServerKeyBadges = function() {
+    const cfg = window.SERVER_CONFIG || {};
+    const gmapsBadge = document.getElementById('gmaps-status-badge');
+    const gmapsInput = document.getElementById('settings-gmaps-key');
+    if (gmapsBadge && (!gmapsInput || !gmapsInput.value.trim()) && cfg.googleMapsKey) {
+        gmapsBadge.textContent = '🔒 Active via Vercel Environment';
+        gmapsBadge.style.color = '#2ed573';
+    }
+    const geminiBadge = document.getElementById('gemini-status-badge');
+    const geminiInput = document.getElementById('settings-gemini-key');
+    if (geminiBadge && (!geminiInput || !geminiInput.value.trim()) && cfg.hasServerGeminiKey) {
+        geminiBadge.textContent = '🔒 Active via Vercel Server Proxy';
+        geminiBadge.style.color = '#2ed573';
+    }
+    const willyBadge = document.getElementById('willy-status-badge');
+    const willyInput = document.getElementById('settings-willyweather-key');
+    if (willyBadge && (!willyInput || !willyInput.value.trim()) && cfg.hasServerWillyKey) {
+        willyBadge.textContent = '🔒 Active via Vercel Server Proxy';
+        willyBadge.style.color = '#2ed573';
+    }
+};
+
+window.loadServerRuntimeConfig = function(force = false) {
+    if (window.SERVER_CONFIG.loaded && !force) {
+        return Promise.resolve(window.SERVER_CONFIG);
+    }
+    if (_serverConfigPromise && !force) return _serverConfigPromise;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return Promise.resolve(window.SERVER_CONFIG);
+    }
+
+    _serverConfigPromise = (async () => {
+        try {
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), 2500);
+            const resp = await fetch('/api/proxy?action=config', { signal: controller.signal });
+            clearTimeout(timeoutId);
+            if (resp.ok) {
+                const data = await resp.json();
+                window.SERVER_CONFIG = {
+                    loaded: true,
+                    googleMapsKey: (data.googleMapsKey || '').trim(),
+                    hasServerGeminiKey: Boolean(data.hasServerGeminiKey),
+                    hasServerWillyKey: Boolean(data.hasServerWillyKey)
+                };
+                if (window.SERVER_CONFIG.googleMapsKey) {
+                    try { localStorage.setItem('serverGoogleMapsApiKey', window.SERVER_CONFIG.googleMapsKey); } catch (e) {}
+                }
+                window.refreshServerKeyBadges();
+            }
+        } catch (e) {
+            // Normal when running static local files offline without Vercel serverless runtime
+        } finally {
+            _serverConfigPromise = null;
+        }
+        return window.SERVER_CONFIG;
+    })();
+
+    return _serverConfigPromise;
+};
+
+window.getEffectiveGoogleMapsKey = function() {
+    const userKey = (localStorage.getItem('googleMapsApiKey') || '').trim();
+    if (userKey && userKey.startsWith('AIza')) return userKey;
+    if (window.SERVER_CONFIG && window.SERVER_CONFIG.googleMapsKey) return window.SERVER_CONFIG.googleMapsKey;
+    const cachedServerKey = (localStorage.getItem('serverGoogleMapsApiKey') || '').trim();
+    if (cachedServerKey && cachedServerKey.startsWith('AIza')) return cachedServerKey;
+    return '';
+};
+
+// Unified Gemini AI Caller: Uses secure server-side /api/gemini proxy by default (never exposing GEMINI_API_KEY),
+// with optional fallback to a user-supplied personal override key in Settings.
+window.callGeminiAPI = async function({ models, contents, generationConfig, timeoutMs = 14000 }) {
+    const modelList = (Array.isArray(models) && models.length > 0 ? models : ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest'])
+        .filter(Boolean);
+    const customKey = (localStorage.getItem('geminiApiKey') || localStorage.getItem('gemini_api_key') || '').trim();
+
+    // 1. Try secure Vercel Serverless Proxy (/api/gemini) first when online
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            const proxyBody = { models: modelList, contents };
+            if (generationConfig) proxyBody.generationConfig = generationConfig;
+            if (customKey) proxyBody.customApiKey = customKey;
+
+            const proxyRes = await fetch('/api/gemini', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify(proxyBody)
+            });
+            clearTimeout(timer);
+
+            if (proxyRes.ok) {
+                const data = await proxyRes.json();
+                return { ok: true, model: data.model || modelList[0], data };
+            }
+            if (proxyRes.status === 503 && !customKey) {
+                const errJson = await proxyRes.json().catch(() => ({}));
+                return { ok: false, configured: false, error: errJson.message || 'GEMINI_API_KEY not configured on server' };
+            }
+            // If /api/gemini returned 404 (e.g. static local dev server) and customKey is set, fall through to direct call below
+            if (proxyRes.status !== 404 && !customKey) {
+                const errJson = await proxyRes.json().catch(() => ({}));
+                return { ok: false, configured: true, error: errJson.error || `HTTP ${proxyRes.status}` };
+            }
+        } catch (proxyErr) {
+            if (!customKey) {
+                return { ok: false, configured: false, error: proxyErr.message || 'Gemini proxy unreachable' };
+            }
+        }
+    }
+
+    // 2. Fallback for local static dev when user explicitly entered a personal key in Settings
+    if (!customKey) {
+        return { ok: false, configured: false, error: 'No Gemini API key configured' };
+    }
+
+    const tried = new Set();
+    let lastError = 'Gemini request failed';
+    for (const modelName of modelList) {
+        if (tried.has(modelName)) continue;
+        tried.add(modelName);
+        try {
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), timeoutMs);
+            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(customKey)}`;
+            const bodyObj = { contents };
+            if (generationConfig) bodyObj.generationConfig = generationConfig;
+            const res = await fetch(apiUrl, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                signal: controller.signal,
+                body: JSON.stringify(bodyObj)
+            });
+            clearTimeout(timer);
+            if (res.ok) {
+                const data = await res.json();
+                return { ok: true, model: modelName, data };
+            }
+            const errJson = await res.json().catch(() => ({}));
+            lastError = (errJson.error && errJson.error.message) ? errJson.error.message : `HTTP ${res.status}`;
+        } catch (e) {
+            lastError = e.message || String(e);
+        }
+    }
+    return { ok: false, configured: true, error: lastError };
+};
 
 
 // PWA Mobile Navigation & Android Hardware / Gesture Back Button Engine
@@ -998,7 +1153,7 @@ window.initMainApp = async function() {
     // 2. Settings Management
     function initSettings() {
         let apiKey = (localStorage.getItem('googleMapsApiKey') || '').trim();
-        if (apiKey.includes('AQ.Ab8RN6')) {
+        if (apiKey && !apiKey.startsWith('AIza')) {
             apiKey = '';
             localStorage.removeItem('googleMapsApiKey');
         }
@@ -1007,9 +1162,14 @@ window.initMainApp = async function() {
         if (elements.saveSettingsBtn) {
             elements.saveSettingsBtn.addEventListener('click', async () => {
                 const key = elements.gmapsKeyInput ? elements.gmapsKeyInput.value.trim() : '';
-                localStorage.setItem('googleMapsApiKey', key);
+                if (key) {
+                    localStorage.setItem('googleMapsApiKey', key);
+                } else {
+                    localStorage.removeItem('googleMapsApiKey');
+                }
                 if (typeof window.syncWebConfigToBackupFile === 'function') window.syncWebConfigToBackupFile();
-                alert('Settings saved. Reloading map...');
+                window.refreshServerKeyBadges();
+                alert(key ? 'Personal Google Maps key saved. Reloading map...' : 'Cleared personal override. Using Vercel server key (or offline Leaflet).');
                 await initMapEngine();
             });
         }
@@ -1043,9 +1203,14 @@ window.initMainApp = async function() {
         if (saveGeminiBtn) {
             saveGeminiBtn.addEventListener('click', () => {
                 const k = settingsGeminiKeyInput ? settingsGeminiKeyInput.value.trim() : '';
-                localStorage.setItem('geminiApiKey', k);
+                if (k) {
+                    localStorage.setItem('geminiApiKey', k);
+                } else {
+                    localStorage.removeItem('geminiApiKey');
+                }
                 if (typeof window.syncWebConfigToBackupFile === 'function') window.syncWebConfigToBackupFile();
-                alert('Gemini Vision AI key saved successfully!');
+                window.refreshServerKeyBadges();
+                alert(k ? 'Personal Gemini Vision AI key saved!' : 'Cleared personal override. Using Vercel server Gemini proxy.');
             });
         }
 
@@ -1053,7 +1218,7 @@ window.initMainApp = async function() {
         const willyKeyInput = document.getElementById('settings-willyweather-key');
         const saveWillyBtn = document.getElementById('btn-save-willyweather-settings');
 
-        if (willyKeyInput) willyKeyInput.value = localStorage.getItem('willyWeatherApiKey') || 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2';
+        if (willyKeyInput) willyKeyInput.value = localStorage.getItem('willyWeatherApiKey') || '';
 
         if (saveWillyBtn) {
             saveWillyBtn.addEventListener('click', async () => {
@@ -1061,31 +1226,41 @@ window.initMainApp = async function() {
 
                 if (willyVal) {
                     localStorage.setItem('willyWeatherApiKey', willyVal);
+                } else {
+                    localStorage.removeItem('willyWeatherApiKey');
                 }
 
                 if (typeof window.syncWebConfigToBackupFile === 'function') window.syncWebConfigToBackupFile();
+                window.refreshServerKeyBadges();
                 
                 // Refresh weather with WillyWeather PWS data immediately
                 if (typeof window.loadWeatherAndTides === 'function') {
                     await window.loadWeatherAndTides(null, null, true);
                 }
                 
-                alert('WillyWeather API Key saved! Reconnected to closest local station (< 1 km).');
+                alert(willyVal
+                    ? 'Personal WillyWeather API Key saved! Reconnected to closest local station.'
+                    : 'Cleared personal override. Using Vercel server WillyWeather proxy.');
             });
         }
 
-        // Load active map type setting
+        // Load active map type setting & check server environment availability
         const mapType = localStorage.getItem('mapType') || 'roadmap';
         updateMapTypeBtnLabel(mapType);
+        window.loadServerRuntimeConfig();
     }
 
     window.testGoogleMapsApiKey = async function() {
         const inputEl = document.getElementById('settings-gmaps-key');
         const badgeEl = document.getElementById('gmaps-status-badge');
-        const key = inputEl ? inputEl.value.trim() : (localStorage.getItem('googleMapsApiKey') || '');
+        const typedKey = inputEl ? inputEl.value.trim() : '';
+        if (!typedKey) {
+            await window.loadServerRuntimeConfig(true);
+        }
+        const key = typedKey || window.getEffectiveGoogleMapsKey();
 
         if (!key) {
-            alert("Please enter your Google Maps API key first!");
+            alert("No Google Maps API key found. Add GOOGLE_MAPS_API_KEY in Vercel Environment Variables (recommended) or enter a personal key above.");
             return;
         }
 
@@ -1095,9 +1270,11 @@ window.initMainApp = async function() {
         }
 
         try {
-            localStorage.setItem('googleMapsApiKey', key);
-            saveBackupData();
-            if (typeof window.syncWebConfigToBackupFile === 'function') window.syncWebConfigToBackupFile();
+            if (typedKey) {
+                localStorage.setItem('googleMapsApiKey', typedKey);
+                saveBackupData();
+                if (typeof window.syncWebConfigToBackupFile === 'function') window.syncWebConfigToBackupFile();
+            }
 
             // Test via Maps JavaScript API loader (compatible with HTTP Referrer Restrictions)
             if (window.AppMap && typeof window.AppMap.loadGoogleMapsScript === 'function') {
@@ -1105,10 +1282,10 @@ window.initMainApp = async function() {
             }
 
             if (badgeEl) {
-                badgeEl.textContent = "✅ Google Maps API Verified & Connected!";
+                badgeEl.textContent = typedKey ? "✅ Personal Google Maps Key Verified!" : "✅ Vercel Server Google Maps Key Verified!";
                 badgeEl.style.color = "#2ed573";
             }
-            alert(`✅ Success! Your Google Maps API key is valid and active for ${window.location.origin}`);
+            alert(`✅ Success! Google Maps API key (${typedKey ? 'Personal Override' : 'Vercel Environment'}) is valid and active for ${window.location.origin}`);
             
             if (typeof initMapEngine === 'function') {
                 initMapEngine();
@@ -1127,14 +1304,34 @@ window.initMainApp = async function() {
         const badgeEl = document.getElementById('gemini-status-badge');
         const key = inputEl ? inputEl.value.trim() : (localStorage.getItem('geminiApiKey') || '');
 
-        if (!key) {
-            alert("Please enter your Gemini API key first!");
-            return;
+        if (badgeEl) {
+            badgeEl.textContent = key
+                ? "⏳ Verifying Personal Key with Google Gemini..."
+                : "⏳ Verifying Vercel Server Gemini Proxy (/api/gemini)...";
+            badgeEl.style.color = "var(--accent-teal)";
         }
 
-        if (badgeEl) {
-            badgeEl.textContent = "⏳ Verifying API Key with Google Gemini...";
-            badgeEl.style.color = "var(--accent-teal)";
+        // If input is blank, test the server-side Vercel proxy (/api/gemini) so no key is required in the browser!
+        if (!key) {
+            const res = await window.callGeminiAPI({
+                models: ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest'],
+                contents: [{ parts: [{ text: 'Respond with JSON {"status":"ok"}' }] }]
+            });
+            if (res && res.ok) {
+                localStorage.setItem('geminiActiveModel', res.model || 'gemini-2.0-flash');
+                if (badgeEl) {
+                    badgeEl.textContent = `🔒 Server Proxy Connected (${res.model})!`;
+                    badgeEl.style.color = "#2ed573";
+                }
+                alert(`✅ Success! Vercel server GEMINI_API_KEY is active and connected via ${res.model}.`);
+            } else {
+                if (badgeEl) {
+                    badgeEl.textContent = `❌ ${res.error || 'Server key not configured'}`;
+                    badgeEl.style.color = "#ff5252";
+                }
+                alert(`❌ Gemini not configured yet: ${res.error || 'Add GEMINI_API_KEY in Vercel Environment Variables or enter a personal key above.'}`);
+            }
+            return;
         }
 
         try {
@@ -1786,32 +1983,16 @@ window.initMainApp = async function() {
     // (loadCatches and renderDashboardRecent defined in Section 11 & 12 below)
 
     async function initMapEngine() {
-        let storedKey = localStorage.getItem('googleMapsApiKey');
-        let key = (storedKey && storedKey.trim() !== '') ? storedKey.trim() : (window.DEFAULT_GOOGLE_MAPS_KEY || '').trim();
-        
-        if (key.includes('AQ.Ab8RN6')) {
-            key = (window.DEFAULT_GOOGLE_MAPS_KEY || '').trim();
+        let storedKey = (localStorage.getItem('googleMapsApiKey') || '').trim();
+        if (storedKey && !storedKey.startsWith('AIza')) {
+            storedKey = '';
             localStorage.removeItem('googleMapsApiKey');
         }
 
-        if (key) {
-            localStorage.setItem('googleMapsApiKey', key);
-        }
-
-        if (!key) {
-            try {
-                const resp = await fetch('session_backup.json');
-                if (resp.ok) {
-                    const backup = await resp.json();
-                    if (backup && backup.settings && backup.settings.googleMapsApiKey) {
-                        const bKey = backup.settings.googleMapsApiKey.trim();
-                        if (bKey && !bKey.includes('AQ.Ab8RN6')) {
-                            key = bKey;
-                            localStorage.setItem('googleMapsApiKey', key);
-                        }
-                    }
-                }
-            } catch(e){}
+        let key = window.getEffectiveGoogleMapsKey();
+        if (!key && navigator.onLine) {
+            await window.loadServerRuntimeConfig();
+            key = window.getEffectiveGoogleMapsKey();
         }
 
         let mapWeatherTimeout = null;
@@ -9407,8 +9588,6 @@ window.initMainApp = async function() {
             }
         }, 9000);
 
-        let geminiKey = (localStorage.getItem('geminiApiKey') || window.DEFAULT_GEMINI_KEY || '').trim();
-
         // Render interactive visual AI candidate chips
         function renderCandidateChips(candidates) {
             const chipsContainer = document.getElementById('catch-species-chips');
@@ -9474,21 +9653,8 @@ window.initMainApp = async function() {
             console.warn("Training dataset match note:", e);
         }
 
-        if (!geminiKey) {
-            try {
-                const resp = await fetch('session_backup.json');
-                if (resp.ok) {
-                    const backup = await resp.json();
-                    if (backup && backup.settings && backup.settings.geminiApiKey) {
-                        geminiKey = backup.settings.geminiApiKey.trim();
-                        if (geminiKey) localStorage.setItem('geminiApiKey', geminiKey);
-                    }
-                }
-            } catch(e){}
-        }
-
-        // 1. Query Gemini Vision AI API FIRST if a key is provided
-        if (geminiKey && geminiKey.length > 5) {
+        // 1. Query Gemini Vision AI via Secure Vercel Proxy (/api/gemini) or Personal Key
+        if (navigator.onLine) {
             try {
                 if (statusLabel) statusLabel.textContent = "🤖 1/3 Scanning photo with Gemini Vision AI...";
                 
@@ -9525,93 +9691,78 @@ window.initMainApp = async function() {
                 }
 
                 if (base64Data) {
-                    const modelsToTry = ['gemini-flash-latest', 'gemini-pro-latest'];
+                    const activeModel = localStorage.getItem('geminiActiveModel');
+                    const modelsToTry = [activeModel, 'gemini-2.0-flash', 'gemini-flash-latest', 'gemini-pro-latest'].filter(Boolean);
+                    const aiResp = await window.callGeminiAPI({
+                        models: modelsToTry,
+                        timeoutMs: 12000,
+                        contents: [{
+                            parts: [
+                                { text: "You are an expert angler and marine biologist. Examine this photograph and identify the exact fish species. Return ONLY a JSON object: {\"species\": \"Exact Common Name\", \"confidence\": 95, \"details\": \"Key visual identifiers.\"}. Prefer common names like Queenfish, Barramundi, Giant Trevally, Dusky Flathead, Rainbow Trout, Brown Trout, Murray Cod, Australian Bass, Yellowfin Bream, Snapper, Luderick, King George Whiting, Australian Salmon. If no fish is present, return {\"species\": \"Unidentified\"}." },
+                                { inline_data: { mime_type: mimeType, data: base64Data } }
+                            ]
+                        }]
+                    });
 
-                    for (const mName of modelsToTry) {
-                        try {
-                            const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${mName}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+                    if (aiResp && aiResp.ok && aiResp.data) {
+                        const data = aiResp.data;
+                        const mName = aiResp.model || 'gemini-flash';
+                        const candidate = data.candidates && data.candidates[0];
+                        if (candidate && candidate.content && candidate.content.parts && candidate.content.parts[0]) {
+                            const textResult = candidate.content.parts[0].text.trim();
+                            console.log("Gemini Vision AI text output:", textResult);
 
-                            const controller = new AbortController();
-                            const fetchTimeout = setTimeout(() => controller.abort(), 12000);
+                            let speciesName = null;
+                            let detailsText = '';
 
-                            const response = await fetch(apiUrl, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                signal: controller.signal,
-                                body: JSON.stringify({
-                                    contents: [{
-                                        parts: [
-                                            { text: "You are an expert angler and marine biologist. Examine this photograph and identify the exact fish species. Return ONLY a JSON object: {\"species\": \"Exact Common Name\", \"confidence\": 95, \"details\": \"Key visual identifiers.\"}. Prefer common names like Queenfish, Barramundi, Giant Trevally, Dusky Flathead, Rainbow Trout, Brown Trout, Murray Cod, Australian Bass, Yellowfin Bream, Snapper, Luderick, King George Whiting, Australian Salmon. If no fish is present, return {\"species\": \"Unidentified\"}." },
-                                            { inline_data: { mime_type: mimeType, data: base64Data } }
-                                        ]
-                                    }]
-                                })
-                            });
-                            clearTimeout(fetchTimeout);
-
-                            if (response.ok) {
-                                const data = await response.json();
-                                const candidate = data.candidates && data.candidates[0];
-                                if (candidate && candidate.content && candidate.content.parts && candidate.content.parts[0]) {
-                                    const textResult = candidate.content.parts[0].text.trim();
-                                    console.log("Gemini Vision AI text output:", textResult);
-
-                                    let speciesName = null;
-                                    let detailsText = '';
-
-                                    // Tier 1: Parse JSON payload
-                                    const jsonMatch = textResult.match(/\{[\s\S]*\}/);
-                                    if (jsonMatch) {
-                                        try {
-                                            const parsed = JSON.parse(jsonMatch[0]);
-                                            if (parsed.species && parsed.species.toLowerCase() !== 'unidentified') {
-                                                speciesName = parsed.species;
-                                                detailsText = parsed.details || '';
-                                            }
-                                        } catch (e) {}
+                            // Tier 1: Parse JSON payload
+                            const jsonMatch = textResult.match(/\{[\s\S]*\}/);
+                            if (jsonMatch) {
+                                try {
+                                    const parsed = JSON.parse(jsonMatch[0]);
+                                    if (parsed.species && parsed.species.toLowerCase() !== 'unidentified') {
+                                        speciesName = parsed.species;
+                                        detailsText = parsed.details || '';
                                     }
+                                } catch (e) {}
+                            }
 
-                                    // Tier 2: Regex title/heading match
-                                    if (!speciesName) {
-                                        const spMatch = textResult.match(/\*\*Species Identification:\*\*\s*\*?\*?([^\*\n]+)/i) ||
-                                                        textResult.match(/species:\s*([^\n\r,]+)/i);
-                                        if (spMatch) speciesName = spMatch[1].replace(/[\*\_\`]/g, '').trim();
-                                    }
+                            // Tier 2: Regex title/heading match
+                            if (!speciesName) {
+                                const spMatch = textResult.match(/\*\*Species Identification:\*\*\s*\*?\*?([^\*\n]+)/i) ||
+                                                textResult.match(/species:\s*([^\n\r,]+)/i);
+                                if (spMatch) speciesName = spMatch[1].replace(/[\*\_\`]/g, '').trim();
+                            }
 
-                                    // Tier 3: Database Fuzzy Match against all 50+ species in FISH_DATABASE
-                                    if (!speciesName && window.FISH_DATABASE) {
-                                        const lowerResult = textResult.toLowerCase();
-                                        for (const f of window.FISH_DATABASE) {
-                                            if (lowerResult.includes(f.name.toLowerCase())) {
-                                                speciesName = f.name;
-                                                break;
-                                            }
-                                        }
-                                    }
-
-                                    if (speciesName && speciesName.toLowerCase() !== 'unidentified') {
-                                        // Clean scientific names in parentheses (e.g. "Barramundi (Lates calcarifer)" -> "Barramundi")
-                                        speciesName = speciesName.replace(/\(.*?\)/g, '').trim();
-
-                                        if (window.FISH_DATABASE) {
-                                            const cleanLower = speciesName.toLowerCase();
-                                            const dbMatch = window.FISH_DATABASE.find(f => 
-                                                f.name.toLowerCase() === cleanLower ||
-                                                cleanLower.includes(f.name.toLowerCase()) ||
-                                                f.name.toLowerCase().includes(cleanLower)
-                                            );
-                                            if (dbMatch) speciesName = dbMatch.name;
-                                        }
-
-                                        const candList = [{ name: speciesName, confidence: 98 }];
-                                        renderCandidateChips(candList);
-                                        finish(speciesName, `Identified via Gemini AI (${mName}): ${detailsText}`);
-                                        return;
+                            // Tier 3: Database Fuzzy Match against all 50+ species in FISH_DATABASE
+                            if (!speciesName && window.FISH_DATABASE) {
+                                const lowerResult = textResult.toLowerCase();
+                                for (const f of window.FISH_DATABASE) {
+                                    if (lowerResult.includes(f.name.toLowerCase())) {
+                                        speciesName = f.name;
+                                        break;
                                     }
                                 }
                             }
-                        } catch (mErr) {
-                            console.warn(`Gemini model ${mName} query note:`, mErr);
+
+                            if (speciesName && speciesName.toLowerCase() !== 'unidentified') {
+                                speciesName = speciesName.replace(/\(.*?\)/g, '').trim();
+
+                                if (window.FISH_DATABASE) {
+                                    const cleanLower = speciesName.toLowerCase();
+                                    const dbMatch = window.FISH_DATABASE.find(f => 
+                                        f.name.toLowerCase() === cleanLower ||
+                                        cleanLower.includes(f.name.toLowerCase()) ||
+                                        f.name.toLowerCase().includes(cleanLower)
+                                    );
+                                    if (dbMatch) speciesName = dbMatch.name;
+                                }
+
+                                const candList = [{ name: speciesName, confidence: 98 }];
+                                renderCandidateChips(candList);
+                                finish(speciesName, `Identified via Gemini AI (${mName}): ${detailsText}`);
+                                return;
+                            }
                         }
                     }
                 }
@@ -11403,28 +11554,6 @@ window.initMainApp = async function() {
         try {
             const base64Data = await resizeImageForAI(file, 1200);
 
-            // Use the exact same Gemini API Key stored in Settings for Fish Identification
-            let geminiKey = localStorage.getItem('geminiApiKey') || localStorage.getItem('gemini_api_key') || window.DEFAULT_GEMINI_KEY;
-            if (!geminiKey) {
-                try {
-                    const resp = await fetch('session_backup.json');
-                    if (resp.ok) {
-                        const backup = await resp.json();
-                        if (backup && backup.settings && backup.settings.geminiApiKey) {
-                            geminiKey = backup.settings.geminiApiKey.trim();
-                            if (geminiKey) localStorage.setItem('geminiApiKey', geminiKey);
-                        }
-                    }
-                } catch(e){}
-            }
-
-            if (!geminiKey) {
-                alert("Please add your Gemini API key in Settings (or connect your account) to use AI Tackle Box Scanning.");
-                window.showAddTackleModal();
-                if (badge) badge.style.display = 'none';
-                return false;
-            }
-
             const prompt = `You are an expert fishing tackle identification and retail product recognition assistant.
 Examine this photograph of fishing tackle packaging, box, spool label, rod tube, or leader packet.
 If a barcode number is present in the image or provided as "${optionalBarcode || ''}", cross-reference it with the visible product details.
@@ -11448,68 +11577,58 @@ Respond ONLY in valid JSON format:
 
             const activeModel = localStorage.getItem('geminiActiveModel');
             const modelsToTry = [activeModel, 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest', 'gemini-pro-latest'].filter(Boolean);
-            const tried = new Set();
-
-            for (const modelName of modelsToTry) {
-                if (tried.has(modelName)) continue;
-                tried.add(modelName);
-
-                try {
-                    const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${encodeURIComponent(geminiKey)}`;
-                    const res = await fetch(apiUrl, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            contents: [{
-                                parts: [
-                                    { text: prompt },
-                                    {
-                                        inline_data: {
-                                            mime_type: "image/jpeg",
-                                            data: base64Data
-                                        }
-                                    }
-                                ]
-                            }],
-                            generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-                        })
-                    });
-
-                    if (res.ok) {
-                        const data = await res.json();
-                        const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-                        if (text) {
-                            let parsed = null;
-                            try {
-                                parsed = JSON.parse(text);
-                            } catch(e) {
-                                const jsonMatch = text.match(/\{[\s\S]*\}/);
-                                if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);
-                            }
-
-                            if (parsed) {
-                                window.showAddTackleModal();
-                                
-                                if (parsed.category) document.getElementById('tackle-type').value = parsed.category;
-                                if (parsed.brand) document.getElementById('tackle-brand').value = parsed.brand;
-                                if (parsed.name) document.getElementById('tackle-name').value = parsed.name;
-                                if (parsed.spec) document.getElementById('tackle-spec').value = parsed.spec;
-                                if (parsed.barcode || optionalBarcode) document.getElementById('tackle-barcode').value = parsed.barcode || optionalBarcode;
-                                if (parsed.notes) document.getElementById('tackle-notes').value = parsed.notes;
-
-                                playBeepAudio();
-                                if (navigator.vibrate) navigator.vibrate([80, 50, 80]);
-                                if (badge) {
-                                    badge.textContent = `✅ ${parsed.brand} ${parsed.name}`;
-                                    setTimeout(() => { if (badge) badge.style.display = 'none'; }, 4000);
-                                }
-                                if (window.showSyncToast) window.showSyncToast(`🎯 Cross-Referenced: ${parsed.brand} ${parsed.name} (${parsed.spec || parsed.category})`);
-                                return true;
+            const aiResp = await window.callGeminiAPI({
+                models: modelsToTry,
+                contents: [{
+                    parts: [
+                        { text: prompt },
+                        {
+                            inline_data: {
+                                mime_type: "image/jpeg",
+                                data: base64Data
                             }
                         }
+                    ]
+                }],
+                generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+            });
+
+            if (aiResp && aiResp.configured === false) {
+                alert("Gemini AI is not configured yet. Add GEMINI_API_KEY in Vercel Environment Variables (or enter a personal key in Settings) to use AI Tackle Box Scanning.");
+                window.showAddTackleModal();
+                if (badge) badge.style.display = 'none';
+                return false;
+            }
+
+            if (aiResp && aiResp.ok && aiResp.data) {
+                const text = aiResp.data.candidates?.[0]?.content?.parts?.[0]?.text;
+                if (text) {
+                    let parsed = null;
+                    try {
+                        parsed = JSON.parse(text);
+                    } catch (e) {
+                        const jsonMatch = text.match(/\{[\s\S]*\}/);
+                        if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);
                     }
-                } catch (mErr) {
-                    console.warn(`Tackle scan model ${modelName} notice:`, mErr);
+
+                    if (parsed) {
+                        window.showAddTackleModal();
+                        if (parsed.category) document.getElementById('tackle-type').value = parsed.category;
+                        if (parsed.brand) document.getElementById('tackle-brand').value = parsed.brand;
+                        if (parsed.name) document.getElementById('tackle-name').value = parsed.name;
+                        if (parsed.spec) document.getElementById('tackle-spec').value = parsed.spec;
+                        if (parsed.barcode || optionalBarcode) document.getElementById('tackle-barcode').value = parsed.barcode || optionalBarcode;
+                        if (parsed.notes) document.getElementById('tackle-notes').value = parsed.notes;
+
+                        playBeepAudio();
+                        if (navigator.vibrate) navigator.vibrate([80, 50, 80]);
+                        if (badge) {
+                            badge.textContent = `✅ ${parsed.brand} ${parsed.name}`;
+                            setTimeout(() => { if (badge) badge.style.display = 'none'; }, 4000);
+                        }
+                        if (window.showSyncToast) window.showSyncToast(`🎯 Cross-Referenced: ${parsed.brand} ${parsed.name} (${parsed.spec || parsed.category})`);
+                        return true;
+                    }
                 }
             }
         } catch(err) {
@@ -11614,9 +11733,8 @@ Respond ONLY in valid JSON format:
                 }
             }
 
-            // Step D: Use unified Gemini AI to cross-reference barcode number to brand, model name, and spec
-            let geminiKey = localStorage.getItem('geminiApiKey') || localStorage.getItem('gemini_api_key') || window.DEFAULT_GEMINI_KEY;
-            if (geminiKey) {
+            // Step D: Use unified Gemini AI proxy (/api/gemini) to cross-reference barcode number to brand, model name, and spec
+            if (navigator.onLine) {
                 try {
                     const aiPrompt = `Identify the fishing equipment/tackle for UPC/Barcode "${cleanCode}"${productTitle ? ` (Online Match: "${productTitle}")` : ''}${productBrand ? ` (Brand: "${productBrand}")` : ''}.
 Classify accurately into one category: "rod", "reel", "flyline", "leader", "tippet", or "fly".
@@ -11630,31 +11748,21 @@ Respond ONLY in valid JSON format:
   "notes": "Short description"
 }`;
                     const modelsToTry = [localStorage.getItem('geminiActiveModel'), 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-flash-latest'].filter(Boolean);
-                    for (const mName of modelsToTry) {
-                        try {
-                            const aiRes = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${mName}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({
-                                    contents: [{ parts: [{ text: aiPrompt }] }],
-                                    generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
-                                })
-                            });
-
-                            if (aiRes.ok) {
-                                const aiData = await aiRes.json();
-                                const candidate = aiData.candidates?.[0]?.content?.parts?.[0]?.text;
-                                if (candidate) {
-                                    const parsed = JSON.parse(candidate);
-                                    if (parsed.brand) productBrand = parsed.brand;
-                                    if (parsed.name) productTitle = parsed.name;
-                                    if (parsed.spec) productSpec = parsed.spec;
-                                    if (parsed.category) productCategory = parsed.category;
-                                    if (parsed.notes) productNotes = parsed.notes;
-                                    break;
-                                }
-                            }
-                        } catch (e) {}
+                    const aiResp = await window.callGeminiAPI({
+                        models: modelsToTry,
+                        contents: [{ parts: [{ text: aiPrompt }] }],
+                        generationConfig: { temperature: 0.1, responseMimeType: "application/json" }
+                    });
+                    if (aiResp && aiResp.ok && aiResp.data) {
+                        const candidate = aiResp.data.candidates?.[0]?.content?.parts?.[0]?.text;
+                        if (candidate) {
+                            const parsed = JSON.parse(candidate);
+                            if (parsed.brand) productBrand = parsed.brand;
+                            if (parsed.name) productTitle = parsed.name;
+                            if (parsed.spec) productSpec = parsed.spec;
+                            if (parsed.category) productCategory = parsed.category;
+                            if (parsed.notes) productNotes = parsed.notes;
+                        }
                     }
                 } catch (aiErr) {
                     console.warn("AI Barcode lookup notice:", aiErr);

@@ -28,8 +28,8 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;600;700&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
     <!-- Main Style & Offline Leaflet -->
-    <link rel="stylesheet" href="leaflet.css?v=101730">
-    <link rel="stylesheet" href="styles.css?v=101730">
+    <link rel="stylesheet" href="leaflet.css?v=101735">
+    <link rel="stylesheet" href="styles.css?v=101735">
     <script>
         // Inline Map Tools Drawer Toggle (Guaranteed available immediately with HTML before external JS caches update)
         window.toggleMapToolsDrawer = function(forceState) {
@@ -61,7 +61,7 @@
         // Backcountry Offline PWA Service Worker Registration & Live Auto-Update Engine
         if ('serviceWorker' in navigator) {
             window.addEventListener('load', function() {
-                navigator.serviceWorker.register('sw.js?v=101730')
+                navigator.serviceWorker.register('sw.js?v=101735')
                     .then(function(reg) {
                         console.log('[Backcountry SW] Registered successfully with scope:', reg.scope);
                         window.__BACKCOUNTRY_SW_REG__ = reg;
@@ -1740,10 +1740,10 @@
                     <!-- Google Maps API Key Card -->
                     <div class="card glass mb-20">
                         <h3>Google Maps Configuration</h3>
-                        <p class="text-secondary mb-15">To use Google Satellite and Hybrid maps, enter your Google Maps API Key. If left blank, the app will fall back to Leaflet.js with OpenStreetMap layers.</p>
+                        <p class="text-secondary mb-15">Loaded automatically from your Vercel <code>GOOGLE_MAPS_API_KEY</code> environment variable. You may optionally enter a personal override key below (or leave blank to use the server key / offline Leaflet maps).</p>
                         <div class="form-group mb-15">
-                            <label for="settings-gmaps-key">Google Maps API Key</label>
-                            <input type="password" id="settings-gmaps-key" class="form-input" placeholder="AIzaSy...">
+                            <label for="settings-gmaps-key">Google Maps API Key (Optional Override)</label>
+                            <input type="password" id="settings-gmaps-key" class="form-input" placeholder="Leave blank to use Vercel Server Key...">
                         </div>
                         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
                             <button class="btn btn-primary" id="btn-save-settings">Save API Key</button>
@@ -1755,12 +1755,15 @@
                     <!-- WillyWeather Australia Official PWS Feed & Station Card -->
                     <div class="card glass mb-20">
                         <h3>📡 WillyWeather Australia &amp; BOM Personal Weather Stations (&lt; 15km)</h3>
-                        <p class="text-secondary mb-15">Connect directly to official Australian WillyWeather and Bureau of Meteorology (BOM) station feeds for hyper-local real-time temperature, wind gusts, barometric pressure, tides, and solunar bite windows.</p>
+                        <p class="text-secondary mb-15">Proxied securely server-side via your Vercel <code>WILLYWEATHER_API_KEY</code> environment variable for hyper-local temperature, wind gusts, barometric pressure, tides, and solunar bite windows. Leave blank unless overriding locally.</p>
                         <div class="form-group mb-15">
-                            <label for="settings-willyweather-key">WillyWeather API Key</label>
-                            <input type="password" id="settings-willyweather-key" class="form-input" placeholder="MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2..." value="MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2">
+                            <label for="settings-willyweather-key">WillyWeather API Key (Optional Override)</label>
+                            <input type="password" id="settings-willyweather-key" class="form-input" placeholder="Leave blank to use Vercel Server Proxy...">
                         </div>
-                        <button class="btn btn-primary" id="btn-save-willyweather-settings">Save WillyWeather Key</button>
+                        <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                            <button class="btn btn-primary" id="btn-save-willyweather-settings">Save WillyWeather Key</button>
+                            <span id="willy-status-badge" style="font-size: 13px; font-weight: 600; margin-left: 8px;"></span>
+                        </div>
                     </div>
 
 
@@ -1768,11 +1771,11 @@
                     <!-- Gemini AI Fish Vision Configuration Card -->
                     <div class="card glass mb-20">
                         <h3>Gemini Vision AI Fish Identification</h3>
-                        <p class="text-secondary mb-15">Enter your Gemini API Key to enable live AI photo scanning. The app will visually identify fish species from photos and query internet regulation databases automatically. If left blank, a smart offline fallback classifier will be used.</p>
+                        <p class="text-secondary mb-15">Proxied securely server-side via your Vercel <code>GEMINI_API_KEY</code> environment variable (never exposed to the browser). Leave blank to use the server proxy, or enter a personal override key below.</p>
                         <div class="form-row mb-15">
                             <div class="form-group flex-grow">
-                                <label for="settings-gemini-key">Gemini API Key</label>
-                                <input type="password" id="settings-gemini-key" class="form-input" placeholder="AIzaSy...">
+                                <label for="settings-gemini-key">Gemini API Key (Optional Override)</label>
+                                <input type="password" id="settings-gemini-key" class="form-input" placeholder="Leave blank to use Vercel Server Proxy...">
                             </div>
                         </div>
                         <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
@@ -3224,22 +3227,22 @@
 
     <!-- Scripts -->
     <script async src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
-    <script src="db.js?v=101730"></script>
-    <script src="regulations.js?v=101730"></script>
-    <script src="weather.js?v=101730"></script>
-    <script src="exif.js?v=101730"></script>
-    <script src="leaflet.js?v=101730"></script>
-    <script src="map.js?v=101730"></script>
-    <script src="tackle_db.js?v=101730"></script>
-    <script src="fish_db.js?v=101730"></script>
-    <script src="fly_box.js?v=101730"></script>
-    <script src="knots.js?v=101730"></script>
-    <script src="auth.js?v=101730"></script>
-    <script src="app.js?v=101730"></script>
+    <script src="db.js?v=101735"></script>
+    <script src="regulations.js?v=101735"></script>
+    <script src="weather.js?v=101735"></script>
+    <script src="exif.js?v=101735"></script>
+    <script src="leaflet.js?v=101735"></script>
+    <script src="map.js?v=101735"></script>
+    <script src="tackle_db.js?v=101735"></script>
+    <script src="fish_db.js?v=101735"></script>
+    <script src="fly_box.js?v=101735"></script>
+    <script src="knots.js?v=101735"></script>
+    <script src="auth.js?v=101735"></script>
+    <script src="app.js?v=101735"></script>
     <script>
         // Self-Healer: If an older Service Worker served a stale cached app.js, purge old SW script caches & hot-reload fresh scripts once
         (function() {
-            var expectedVer = 'v101730';
+            var expectedVer = 'v101735';
             if (window.APP_VERSION !== expectedVer && navigator.onLine && !sessionStorage.getItem('sw_healed_' + expectedVer)) {
                 sessionStorage.setItem('sw_healed_' + expectedVer, '1');
                 if ('caches' in window) {

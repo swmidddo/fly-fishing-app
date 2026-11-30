@@ -1,3 +1,4 @@
+import os
 import urllib.request
 import json
 import ssl
@@ -6,7 +7,7 @@ ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 
-api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
 
 # Test location IDs (Sydney: 4950, Narrabri Airport: 19702, Parramatta: 4659, Jindabyne: 752)
 location_ids = [4950, 19702, 4659, 752]

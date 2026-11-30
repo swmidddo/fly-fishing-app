@@ -1,10 +1,11 @@
+import os
 import urllib.request, json, ssl
 
 ctx = ssl.create_default_context()
 ctx.check_hostname = False
 ctx.verify_mode = ssl.CERT_NONE
 
-api_key = 'MjlkNjAwNWVjMzA4MTFlOGEwZjMyY2'
+api_key = os.environ.get('WILLYWEATHER_API_KEY', '')
 location_id = 4950 # Sydney
 
 obs_url = f"https://api.willyweather.com.au/v2/{api_key}/locations/{location_id}/observational.json"
